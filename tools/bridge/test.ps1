@@ -3,6 +3,8 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $testOutput = Join-Path $repoRoot '_bin/bridge'
 New-Item -ItemType Directory -Path $testOutput -Force | Out-Null
+& python (Join-Path $repoRoot 'tests/bridge/test_build_provenance.py')
+if ($LASTEXITCODE -ne 0) { throw 'Release build provenance tests failed.' }
 & python (Join-Path $PSScriptRoot 'generate_profiles.py') --check
 if ($LASTEXITCODE -ne 0) { throw 'Embedded preset validation failed.' }
 & $Compiler -std=c++17 -Wall -Wextra -Werror -Wno-error=class-memaccess -pedantic `

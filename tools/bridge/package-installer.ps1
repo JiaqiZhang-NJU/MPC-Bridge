@@ -8,6 +8,8 @@ if ($Version -notmatch '^[a-zA-Z0-9.-]+$' -or $FileVersion -notmatch '^\d+\.\d+\
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $packageRoot = Join-Path $repoRoot '_bin/bridge/packages'
 $package = Join-Path $packageRoot "MPC-Bridge-$Version-x64"
+& python (Join-Path $PSScriptRoot 'build_provenance.py') verify-package --directory $package | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Package build receipt validation failed.' }
 $manifest = Get-Content (Join-Path $package 'build-manifest.json') -Raw | ConvertFrom-Json
 if ($manifest.version -ne $Version) { throw 'Package version mismatch.' }
 $revision = (& git -C $repoRoot rev-parse HEAD).Trim()

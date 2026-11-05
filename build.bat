@@ -139,6 +139,7 @@ IF NOT EXIST "%LOG_DIR%" MD "%LOG_DIR%"
 CALL :SubDetectWinArch
 
 SET "MSBUILD_SWITCHES=/nologo /consoleloggerparameters:Verbosity=minimal /maxcpucount /nodeReuse:true"
+IF /I "%MPCBE_BRIDGE_RELEASE%" == "true" SET "MSBUILD_SWITCHES=%MSBUILD_SWITCHES% /property:BridgeSubtitleProbe=false"
 
 SET START_TIME=%TIME%
 SET START_DATE=%DATE%

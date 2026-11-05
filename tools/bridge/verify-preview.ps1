@@ -8,6 +8,8 @@ $qaRoot = Join-Path $repoRoot ("_bin/bridge/package-qa-" + $Version + "-" + (Get
 if (Test-Path $qaRoot) { throw 'QA directory already exists.' }
 Expand-Archive -LiteralPath $archive -DestinationPath $qaRoot
 $package = Join-Path $qaRoot "MPC-Bridge-$Version-x64"
+& python (Join-Path $PSScriptRoot 'build_provenance.py') verify-package --directory $package | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Package build receipt validation failed.' }
 $manifest = Get-Content (Join-Path $package 'build-manifest.json') -Raw | ConvertFrom-Json
 foreach ($file in $manifest.files) {
     $path = Join-Path $package $file.path

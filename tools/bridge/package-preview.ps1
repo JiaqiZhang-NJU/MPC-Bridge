@@ -1,11 +1,17 @@
 ﻿param(
     [Parameter(Mandatory = $true)][string]$Parser,
-    [string]$Version = '0.2.1-preview.2'
+    [string]$Version = '0.2.1-preview.2',
+    [Parameter(Mandatory = $true)][string]$BuildDirectory
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 if ($Version -notmatch '^[a-zA-Z0-9.-]+$') { throw 'Invalid package version.' }
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$buildDirectory = (Resolve-Path -LiteralPath $BuildDirectory).Path
+$helper = Join-Path $PSScriptRoot 'build_provenance.py'
+$receiptJson = & python $helper verify --root $repoRoot --directory $buildDirectory
+if ($LASTEXITCODE -ne 0) { throw 'Release build receipt validation failed. Run build-release.ps1 first.' }
+$receipt = $receiptJson | ConvertFrom-Json
 $trackedChanges = & git -C $repoRoot status --porcelain --untracked-files=no
 if ($LASTEXITCODE -ne 0 -or $trackedChanges) { throw 'Commit tracked source changes before packaging so the revision identifies the build.' }
 $parserPath = (Resolve-Path $Parser).Path
@@ -14,7 +20,6 @@ if ($LASTEXITCODE -ne 0 -or $parserVersion -ne '2026.08.19' -or
     (Get-FileHash $parserPath -Algorithm SHA256).Hash -ne '66674953FE251B89F4D08C5F0E35E0728679BD67AB3D7D05C0562AF101DD3E7A') {
     throw 'This preview requires the verified yt-dlp 2026.08.19 Windows executable and matching license notices.'
 }
-$buildDirectory = Join-Path $repoRoot '_bin/mpc-be_x64'
 $packageRoot = Join-Path $repoRoot '_bin/bridge/packages'
 $packageDirectory = Join-Path $packageRoot "MPC-Bridge-$Version-x64"
 if (Test-Path $packageDirectory) { throw 'Package already exists; use a new version to preserve it.' }
@@ -22,6 +27,7 @@ New-Item -ItemType Directory -Force $packageDirectory | Out-Null
 Copy-Item (Join-Path $buildDirectory 'mpc-be64.exe') (Join-Path $packageDirectory 'MPC-Bridge.exe')
 Copy-Item (Join-Path $buildDirectory 'mpciconlib.dll') $packageDirectory
 Copy-Item (Join-Path $buildDirectory 'Lang') $packageDirectory -Recurse
+Copy-Item (Join-Path $buildDirectory 'build-receipt.json') $packageDirectory
 Copy-Item -LiteralPath $parserPath -Destination (Join-Path $packageDirectory 'yt-dlp.exe')
 Copy-Item (Join-Path $repoRoot 'bridge/third-party') $packageDirectory -Recurse
 Copy-Item (Join-Path $repoRoot 'LICENSE.txt') $packageDirectory
@@ -60,13 +66,13 @@ if not exist "MPC-Bridge.ini" echo ; MPC-Bridge portable preview>"MPC-Bridge.ini
 start "" "%~dp0MPC-Bridge.exe" /new
 '@
 $launcher | Set-Content (Join-Path $packageDirectory 'Launch-MPC-Bridge.cmd') -Encoding ascii
-$revision = & git -C $repoRoot rev-parse HEAD
+$revision = $receipt.source.revision
 $sourceDirectory = Join-Path $packageRoot "MPC-Bridge-$Version-source"
 $sourceArchive = "$sourceDirectory.zip"
 if (Test-Path $sourceDirectory) { throw 'Source package already exists.' }
 New-Item -ItemType Directory -Path $sourceDirectory | Out-Null
 $rootArchive = Join-Path $packageRoot "$Version-source-root.zip"
-& git -C $repoRoot archive --format=zip --output=$rootArchive HEAD
+& git -C $repoRoot archive --format=zip --output=$rootArchive $revision
 if ($LASTEXITCODE -ne 0) { throw 'Could not archive source revision.' }
 Expand-Archive -LiteralPath $rootArchive -DestinationPath $sourceDirectory
 $submodules = @(& git -C $repoRoot submodule status --recursive)
@@ -97,7 +103,8 @@ $manifest = @{
     sourceRevision = $revision.Trim()
     sourceRepository = 'https://github.com/JiaqiZhang-NJU/MPC-Bridge'
     sourceBranch = 'codex/mpc-bridge'
-    builtAt = (Get-Item (Join-Path $buildDirectory 'mpc-be64.exe')).LastWriteTimeUtc.ToString('o')
+    builtAt = $receipt.builtAt
+    buildReceiptSha256 = (Get-FileHash (Join-Path $packageDirectory 'build-receipt.json') -Algorithm SHA256).Hash.ToLowerInvariant()
     packagedAt = (Get-Date).ToUniversalTime().ToString('o')
     parserVersion = $parserVersion
     parserSource = 'https://github.com/yt-dlp/yt-dlp/releases/tag/2026.08.19'
@@ -109,6 +116,10 @@ $manifest = @{
     })
 }
 $manifest | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $packageDirectory 'build-manifest.json') -Encoding UTF8
+& python $helper verify --root $repoRoot --directory $buildDirectory | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Build/source changed during packaging.' }
+& python $helper verify-package --directory $packageDirectory | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Packaged binaries differ from release build.' }
 $archivePath = "$packageDirectory.zip"
 [IO.Compression.ZipFile]::CreateFromDirectory($packageDirectory, $archivePath, [IO.Compression.CompressionLevel]::Optimal, $true)
 Write-Output "Preview directory: $packageDirectory"

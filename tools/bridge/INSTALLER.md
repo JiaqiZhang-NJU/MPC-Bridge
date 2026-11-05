@@ -6,16 +6,22 @@
 
 需要 Inno Setup 6.5.2 或更新版本。此次使用 6.7.3，编译器安装文件的官方 SHA-256 为 `9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732`，执行前核验了 Pyrsys B.V. 的有效 Authenticode 签名。来源和验证方法见 [官方页面](https://jrsoftware.org/isdl-verify.php)。发布的 MPC-Bridge 安装包自身未签名。
 
-先提交源文件，再生成便携版和含子模块的源码快照：
+先提交源文件，运行独立发行构建，再用输出目录生成便携版和含子模块的源码快照。需要 Python 3.11 或更新版本。本机 `environments.bat` 应指向可用的 MSYS/MinGW 工具链，先按上游流程准备 `lib64/libgcc.a` 和 `lib64/libmingwex.a`。
 
-```powershell
-powershell -ExecutionPolicy Bypass -File tools/bridge/package-preview.ps1 -Parser C:\path\to\yt-dlp.exe -Version 0.2.0-preview.1
-powershell -ExecutionPolicy Bypass -File tools/bridge/verify-preview.ps1 -Version 0.2.0-preview.1
-powershell -ExecutionPolicy Bypass -File tools/bridge/package-installer.ps1 -Compiler 'C:\path\to\ISCC.exe'
-powershell -ExecutionPolicy Bypass -File tools/bridge/verify-installer.ps1
+```bash
+powershell.exe -ExecutionPolicy Bypass -File tools/bridge/build-release.ps1
+# 用上一命令输出的目录替换 BUILD_DIRECTORY；保持同一候选版本。
+powershell.exe -ExecutionPolicy Bypass -File tools/bridge/package-preview.ps1 -BuildDirectory 'BUILD_DIRECTORY' -Parser 'C:/path/to/yt-dlp.exe' -Version 0.2.1-preview.2
+powershell.exe -ExecutionPolicy Bypass -File tools/bridge/verify-preview.ps1 -Version 0.2.1-preview.2
+powershell.exe -ExecutionPolicy Bypass -File tools/bridge/package-installer.ps1 -Compiler 'C:/path/to/ISCC.exe' -Version 0.2.1-preview.2 -FileVersion 0.2.1.2
+powershell.exe -ExecutionPolicy Bypass -File tools/bridge/verify-installer.ps1 -Version 0.2.1-preview.2
 ```
 
 产物位于 `_bin/bridge/packages`：安装 EXE、便携 ZIP、完整源码 ZIP、三者的 SHA-256 清单。编译脚本拒绝源码版本不一致、被修改的包文件和已有同名安装包。发布前核验远程提交、Release 标签及上传资产的哈希。
+
+`build-release.ps1` 在 `_bin/bridge/builds/` 下创建独立源码目录，按当前提交及固定子模块构建普通 x64 Release，避免使用开发目录的旧对象和 GPU 探针产物。每次构建目录和日志保留供诊断。除根目录 `MPC-Bridge-*-Plan-YYYY-MM-DD.md` 本地计划外，未跟踪输入、主仓库或子模块的未提交修改都会阻断发行构建。
+
+构建成功后生成 `build-receipt.json`，记录源码身份、编译器/SDK 版本、显式工具链输入、探针关闭状态及 EXE/图标库/语言 DLL 的哈希。打包前后检查来源与产物，包内保留凭据，并在 manifest 中记录其哈希；安装器和便携验证也校验这条对应关系。没有凭据的历史构建须重新构建，不能通过手写凭据补认证。该流程提供构建溯源，不承诺二进制逐字节可复现，也不替代播放、GPU 或安装回归。
 
 本机已有正式安装时，可运行 `verify-installer-isolated.ps1 -Compiler 'C:/path/to/ISCC.exe'`：使用相同发布负载及安装/卸载代码，只替换测试 AppId 和快捷方式目录后编译验证。此方法不替换现有安装；它验证隔离身份下的安装、升级、卸载及配置保留，不表示本轮执行过正式身份的原地升级。
 
