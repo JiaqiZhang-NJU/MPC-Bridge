@@ -27,6 +27,7 @@ $arguments = @('/nologo', '/std:c++17', '/utf-8', '/EHsc', '/MT', '/O2', '/Zi',
 Set-Content -LiteralPath $response -Value ($arguments -join ' ') -Encoding UTF8
 Set-Content -LiteralPath $batch -Encoding ASCII -Value @(
     '@echo off', "call `"$vcvars`" >nul", 'if errorlevel 1 exit /b %errorlevel%',
+    'echo VCToolsVersion=%VCToolsVersion%', 'echo WindowsSDKVersion=%WindowsSDKVersion%',
     "cl @`"$response`"", 'exit /b %errorlevel%')
 & $env:ComSpec /d /c $batch
 if ($LASTEXITCODE -ne 0) { throw 'Subtitle reader test compilation failed. Build the x64 player libraries first.' }

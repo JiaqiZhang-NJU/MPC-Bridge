@@ -3,25 +3,15 @@ name: Build MPC-BE
 on:
   push:
     paths-ignore:
-      - .github/workflows/main.yml
       - '**.txt'
       - '**.md'
-      - '**.cmd'
-      - '**.bat'
-      - '**.manifest.conf'
-      - '**.manifest.template'
-      - include/Version.h
   pull_request:
     paths-ignore:
-      - .github/workflows/main.yml
       - '**.txt'
       - '**.md'
-      - '**.cmd'
-      - '**.bat'
-      - '**.vcxproj.filters'
-      - '**.manifest.conf'
-      - '**.manifest.template'
-      - include/Version.h
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -37,23 +27,51 @@ jobs:
 
       - name: Prepare MSYS
         run: |
-          curl -sSL https://github.com/Aleksoid1978/MSYS/raw/main/MSYS_MinGW-w64_GCC_1521_x86-x64.7z -o MSYS.7z
-          7z x MSYS.7z -oC:\\MSYS
-          echo '@ECHO OFF' > environments.bat
-          echo 'SET "MPCBE_MSYS=C:\\MSYS"' >> environments.bat
-          echo 'SET "MPCBE_MINGW=C:\\MSYS\\mingw"' >> environments.bat
-          .\\update_gcc.bat
+          New-Item -ItemType Directory -Force _bin/bridge/ci | Out-Null
+          curl.exe --fail --location --retry 2 https://github.com/Aleksoid1978/MSYS/raw/main/MSYS_MinGW-w64_GCC_1521_x86-x64.7z -o MSYS.7z
+          if ($LASTEXITCODE -ne 0) { throw 'MSYS download failed.' }
+          $hash = (Get-FileHash MSYS.7z -Algorithm SHA256).Hash
+          if ($hash -ne 'AC66F98F21EBE8271871BC9F6D4F44F8E1EFB9C35E26DED519469746B10B713C') { throw 'MSYS checksum mismatch.' }
+          "MSYS SHA256=$hash" | Set-Content _bin/bridge/ci/toolchain.txt
+          7z x MSYS.7z -oC:\MSYS
+          if ($LASTEXITCODE -ne 0) { throw 'MSYS extraction failed.' }
+          @('@ECHO OFF', 'SET "MPCBE_MSYS=C:\MSYS"', 'SET "MPCBE_MINGW=C:\MSYS\mingw"') | Set-Content environments.bat -Encoding ascii
+          cmd /d /c 'update_gcc.bat <nul'
+          if ($LASTEXITCODE -ne 0) { throw 'GCC library setup failed.' }
+          foreach ($path in @('lib/libgcc.a', 'lib/libmingwex.a', 'lib64/libgcc.a', 'lib64/libmingwex.a')) {
+            if (!(Test-Path $path)) { throw "Missing toolchain library: $path" }
+          }
         shell: pwsh
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
 
       - name: Clean
         run: |
           .\\build.bat Clean All NoWait
+          if ($LASTEXITCODE -ne 0) { throw 'Clean failed.' }
         shell: pwsh
 
       - name: Build MPC-BE
         run: |
-          .\\build.bat Build Packages NoWait
+          New-Item -ItemType Directory -Force _bin/bridge/ci | Out-Null
+          .\\build.bat Build Packages NoWait *> _bin/bridge/ci/build.log
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed; see retained build.log.' }
         shell: pwsh
+
+      - name: Bridge Windows native checks
+        run: python tools/bridge/run_ci_checks.py native --shell powershell
+
+      - name: Retain Windows diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bridge-windows-results
+          path: |
+            _bin/bridge/ci/
+            _bin/logs/
+          if-no-files-found: warn
 
       - name: Upload Installer x64
         uses: actions/upload-artifact@v7

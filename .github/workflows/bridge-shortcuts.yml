@@ -1,18 +1,24 @@
-name: Bridge shortcut core
+name: Bridge core checks
 on:
   push:
     paths:
       - 'bridge/profiles/**'
-      - 'src/apps/mplayerc/bridge/**'
-      - 'src/DSUtil/MediaRequestHeaders.h'
+      - 'src/**'
+      - 'include/**'
+      - '*.sln'
+      - '*.bat'
+      - '*.cmd'
       - 'tests/bridge/**'
       - 'tools/bridge/**'
       - '.github/workflows/bridge-shortcuts.yml'
   pull_request:
     paths:
       - 'bridge/profiles/**'
-      - 'src/apps/mplayerc/bridge/**'
-      - 'src/DSUtil/MediaRequestHeaders.h'
+      - 'src/**'
+      - 'include/**'
+      - '*.sln'
+      - '*.bat'
+      - '*.cmd'
       - 'tests/bridge/**'
       - 'tools/bridge/**'
       - '.github/workflows/bridge-shortcuts.yml'
@@ -21,8 +27,18 @@ permissions:
 jobs:
   core:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: git submodule update --init src/ExtLib/rapidjson
-      - shell: pwsh
-        run: ./tools/bridge/test.ps1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python tools/bridge/run_ci_checks.py core
+      - name: Retain core results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bridge-core-results
+          path: _bin/bridge/ci/core/
+          if-no-files-found: warn
