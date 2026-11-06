@@ -1,12 +1,16 @@
 ﻿param(
     [Parameter(Mandatory = $true)][string]$Parser,
-    [string]$Version = '0.2.1-preview.2',
+    [string]$Version = '',
     [Parameter(Mandatory = $true)][string]$BuildDirectory
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'release-config.ps1')
+if (!$Version) { $Version = (Get-BridgeRelease).candidate.version }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 if ($Version -notmatch '^[a-zA-Z0-9.-]+$') { throw 'Invalid package version.' }
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+& python (Join-Path $PSScriptRoot 'release_versions.py')
+if ($LASTEXITCODE -ne 0) { throw 'Release version consistency check failed.' }
 $buildDirectory = (Resolve-Path -LiteralPath $BuildDirectory).Path
 $helper = Join-Path $PSScriptRoot 'build_provenance.py'
 $receiptJson = & python $helper verify --root $repoRoot --directory $buildDirectory
@@ -41,7 +45,7 @@ Copy-Item (Join-Path $repoRoot 'bridge/DEVELOPMENT.md') $packageDirectory
 Copy-Item (Join-Path $repoRoot 'bridge/CACHE-VALIDATION.md') $packageDirectory
 Copy-Item (Join-Path $repoRoot 'bridge/DUAL-SUBTITLES.md') $packageDirectory
 Copy-Item (Join-Path $repoRoot 'bridge/PLAYBACK-MEMORY.md') $packageDirectory
-Copy-Item (Join-Path $repoRoot 'bridge/PREVIEW-README.txt') (Join-Path $packageDirectory 'README.txt')
+(Get-Content (Join-Path $repoRoot 'bridge/PREVIEW-README.txt') -Raw -Encoding UTF8).Replace('{{VERSION}}', $Version) | Set-Content (Join-Path $packageDirectory 'README.txt') -Encoding UTF8
 $ini = @'
 ; MPC-Bridge portable preview
 [MPC-Bridge]

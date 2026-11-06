@@ -24,7 +24,7 @@
 
 Bilibili 右方向键短按松开后前进 5 秒，按住 300 毫秒临时切到 3 倍速，松开恢复此前速度。暂停、停止、关闭视频、失焦、打开菜单/设置、切换全屏或预设会取消加速；取消后的重复键和松开不会触发跳转。长按仅在非直播视频正在播放且流支持倍速时生效。预设导出、覆盖编辑界面和 b23.tv 分享短链尚未完成。清晰度、播放速度、字幕和跳转能力取决于实际流及播放器支持。在线播放需要本机网络能够访问对应网站和媒体地址。
 
-新配置和 preview.3 便携包默认优先 1080p，格式不足时沿用原有选流回退。打开视频后屏幕提示及信息栏显示当前格式高度和可用高度；它们来自本次解析结果。已有 INI 中的手动清晰度设置保留：从旧包升级时，若仍为 720p，可在设置 → 在线服务中改为 1080p，或使用新包的新 INI。仅调整上限不能获得解析器未提供的账号限定格式。
+新配置和便携包默认优先 1080p，格式不足时沿用原有选流回退。打开视频后屏幕提示及信息栏显示当前格式高度和可用高度；它们来自本次解析结果。已有 INI 中的手动清晰度设置保留：从旧包升级时，若仍为 720p，可在设置 → 在线服务中改为 1080p，或使用新包的新 INI。仅调整上限不能获得解析器未提供的账号限定格式。
 
 ## 自定义预设
 
@@ -76,9 +76,9 @@ powershell -ExecutionPolicy Bypass -File tools/bridge/test.ps1 -Compiler C:\msys
 python tools/bridge/generate_profiles.py --check
 ```
 
-修改内置 JSON 后运行 `python tools/bridge/generate_profiles.py`，再提交生成的 `BuiltinProfiles.h`。当前 148 项独立检查覆盖配置校验、焦点和重复键路由、短按/长按阈值及取消、预设切换、跳转边界、网页链接校验以及媒体 Referer 隔离；它不代替播放器 UI 验证。
+修改内置 JSON 后运行 `python tools/bridge/generate_profiles.py`，再提交生成的 `BuiltinProfiles.h`。快捷键部分的 148 项独立检查覆盖配置校验、焦点和重复键路由、短按/长按阈值及取消、预设切换、跳转边界、网页链接校验以及媒体 Referer 隔离；此外执行缓存、双字幕、翻译协议、播放记忆和发布工具检查；具体层级见 CI.md，均不能代替播放器 UI 与 GPU 验证。
 
-Windows x64 完整构建使用 VS 2022 Build Tools、v143、ATL/MFC、Windows SDK 10.0.22621 和上游规定的 MSYS 工具包。初始化全部固定子模块，配置 `environments.bat`，运行 `update_gcc.bat` 后：
+Windows x64 完整构建使用 VS 2022 Build Tools、v143、ATL/MFC、Windows SDK 10.2.1-preview.2 和上游规定的 MSYS 工具包。初始化全部固定子模块，配置 `environments.bat`，运行 `update_gcc.bat` 后：
 
 ```powershell
 cmd /c build.bat Build x64 Main Release VS2022 NoWait
@@ -91,4 +91,4 @@ powershell -ExecutionPolicy Bypass -File tools/bridge/smoke-playback.ps1 -Player
 
 ## 开发状态
 
-见 [DEVELOPMENT.md](DEVELOPMENT.md)。远程 fork 为 [JiaqiZhang-NJU/MPC-Bridge](https://github.com/JiaqiZhang-NJU/MPC-Bridge)。当前交付形态是 Windows x64 便携预览，界面仍保留上游播放器名称；正式品牌隔离、安装包和完整手动 UI 回归留待后续阶段。
+见 [DEVELOPMENT.md](DEVELOPMENT.md)。远程 fork 为 [JiaqiZhang-NJU/MPC-Bridge](https://github.com/JiaqiZhang-NJU/MPC-Bridge)。当前交付形态包括 Windows x64 安装版和便携预览，界面仍保留上游播放器名称。正式品牌隔离和完整手动 UI 回归继续待办。公开版与下一候选版分别维护于 `release.json`，候选版号不代表已发布。

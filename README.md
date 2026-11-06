@@ -4,7 +4,7 @@
 
 ## 下载与安装
 
-**[下载 Windows x64 一键安装包](https://github.com/JiaqiZhang-NJU/MPC-Bridge/releases/download/v0.2.1-preview.1/MPC-Bridge-0.2.1-preview.1-x64-Setup.exe)** · [发布页面、便携版和完整源码](https://github.com/JiaqiZhang-NJU/MPC-Bridge/releases/tag/v0.2.1-preview.1)
+**[下载 Windows x64 一键安装包](https://github.com/JiaqiZhang-NJU/MPC-Bridge/releases/download/v0.2.1-preview.2/MPC-Bridge-0.2.1-preview.2-x64-Setup.exe)** · [发布页面、便携版和完整源码](https://github.com/JiaqiZhang-NJU/MPC-Bridge/releases/tag/v0.2.1-preview.2)
 
 支持 Windows 10 / 11 x64。打开安装包，点击「安装」，完成后从桌面或开始菜单启动。安装到当前用户目录，无需管理员权限；包含 yt-dlp，无需另行下载。升级保留配置，卸载保留 `MPC-Bridge.ini`，重新安装可继续使用。当前安装包未做代码签名，Windows 可能显示未知发布者提示。
 

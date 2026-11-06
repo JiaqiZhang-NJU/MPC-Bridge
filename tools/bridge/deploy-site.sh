@@ -8,13 +8,15 @@ root=/var/www/mpc-bridge
 homepage=/var/www/website4self/index.html
 config=/etc/nginx/sites-available/mpc-bridge
 enabled=/etc/nginx/sites-enabled/mpc-bridge
-version=v0.2.1-preview.2
+release=$(tr -d '\r\n' < "$stage/release-version.txt")
+[[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9.]+$ ]]
+version=v$release
 for path in "$root" "$root/downloads" "$root/downloads/$version" "$root/legal" "$config"; do [[ ! -L $path ]]; done
 [[ ! -e $enabled || $(readlink -f "$enabled") == "$config" ]]
 [[ -f $homepage && ! -L $homepage ]]
 cd "$stage"
 sha256sum --strict -c upload.sha256
-sed 's/\r$//' MPC-Bridge-0.2.1-preview.2-SHA256SUMS.txt | sha256sum --strict -c -
+sed 's/\r$//' "MPC-Bridge-$release-SHA256SUMS.txt" | sha256sum --strict -c -
 nginx -t
 curl -fsS --max-time 20 https://credits.jqzhang.top/health >/dev/null
 getent ahostsv4 mpc.jqzhang.top | awk '{print $1}' | grep -qx '117.72.210.148'
@@ -93,9 +95,10 @@ done
 for file in "$stage"/legal/*; do install -m 644 "$file" "$root/legal/"; done
 install -m 644 "$backup/homepage-new.html" /var/www/website4self/.index-mpc-new
 mv -f /var/www/website4self/.index-mpc-new "$homepage"
-python3 - "$stage" "$homepage" <<'PY'
+python3 - "$stage" "$homepage" "$version" <<'PY'
 import hashlib, pathlib, sys, urllib.request
-stage, home = map(pathlib.Path, sys.argv[1:])
+stage, home = map(pathlib.Path, sys.argv[1:3])
+version = sys.argv[3]
 def digest(url):
     h=hashlib.sha256()
     with urllib.request.urlopen(url, timeout=60) as response:
@@ -110,7 +113,7 @@ for name in paths:
 assert digest('https://jqzhang.top/')==hashlib.sha256(home.read_bytes()).hexdigest()
 for line in (stage/'asset.sha256').read_text().splitlines():
     expected,name=line.split()
-    assert digest(base+'downloads/v0.2.1-preview.2/'+name)==expected,name
+    assert digest(base+'downloads/'+version+'/'+name)==expected,name
     print('PASS complete public download SHA-256:',name)
 with urllib.request.urlopen('https://credits.jqzhang.top/health',timeout=20) as r:
     assert r.status==200

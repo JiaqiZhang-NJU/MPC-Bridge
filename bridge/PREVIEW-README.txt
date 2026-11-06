@@ -1,4 +1,4 @@
-mpc-bridge 0.2.1-preview.2 预览版 · Windows x64
+mpc-bridge {{VERSION}} 预览版 · Windows x64
 
 此版本修复双内嵌字幕在 Bilibili 长按临时倍速时的闪烁，保留高清 PGS 双字幕、ASS/SSA/VTT 文件支持和播放记忆。
 

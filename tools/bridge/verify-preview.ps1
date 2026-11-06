@@ -1,5 +1,7 @@
-﻿param([string]$Version = "0.2.1-preview.2")
+﻿param([string]$Version = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'release-config.ps1')
+if (!$Version) { $Version = (Get-BridgeRelease).candidate.version }
 if ($Version -notmatch '^[a-zA-Z0-9.-]+$') { throw 'Invalid package version.' }
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $packageRoot = Join-Path $repoRoot '_bin/bridge/packages'

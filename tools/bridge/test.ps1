@@ -3,6 +3,10 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $testOutput = Join-Path $repoRoot '_bin/bridge'
 New-Item -ItemType Directory -Path $testOutput -Force | Out-Null
+& python (Join-Path $PSScriptRoot 'release_versions.py')
+if ($LASTEXITCODE -ne 0) { throw 'Release version consistency check failed.' }
+& python (Join-Path $repoRoot 'tests/bridge/test_release_versions.py')
+if ($LASTEXITCODE -ne 0) { throw 'Release version regression tests failed.' }
 & python (Join-Path $repoRoot 'tests/bridge/test_ci_runner.py')
 if ($LASTEXITCODE -ne 0) { throw 'CI runner failure propagation tests failed.' }
 & python (Join-Path $repoRoot 'tests/bridge/test_build_provenance.py')

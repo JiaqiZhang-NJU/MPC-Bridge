@@ -1,9 +1,12 @@
 ﻿param(
     [Parameter(Mandatory = $true)][string]$Compiler,
-    [string]$Version = '0.2.1-preview.2',
-    [string]$FileVersion = '0.2.1.2'
+    [string]$Version = '',
+    [string]$FileVersion = ''
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'release-config.ps1')
+if (!$Version) { $Version = (Get-BridgeRelease).candidate.version }
+if (!$FileVersion) { $FileVersion = Get-BridgeFileVersion $Version }
 if ($Version -notmatch '^[a-zA-Z0-9.-]+$' -or $FileVersion -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'Invalid version.' }
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $scratch = Join-Path $repoRoot '_bin/bridge'

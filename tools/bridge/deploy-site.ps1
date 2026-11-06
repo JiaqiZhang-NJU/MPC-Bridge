@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$PackageDirectory = '',
     [string]$SshHost = 'jd-personal',
     [switch]$PrepareOnly
@@ -6,10 +6,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 if (-not $PackageDirectory) { $PackageDirectory = Join-Path $root '_bin/bridge/packages' }
-$version = '0.2.1-preview.2'
+. (Join-Path $PSScriptRoot 'release-config.ps1')
+$version = (Get-BridgeRelease).published.version
+& python (Join-Path $PSScriptRoot 'release_versions.py')
+if ($LASTEXITCODE -ne 0) { throw 'Release version drift; prepare current public references first.' }
 $id = [Guid]::NewGuid().ToString('N')
 $stage = Join-Path $root "_bin/bridge/site-stage-$id"
 New-Item -ItemType Directory -Path $stage | Out-Null
+$version | Set-Content (Join-Path $stage 'release-version.txt') -Encoding ascii
 $names = @(
     "MPC-Bridge-$version-x64-Setup.exe",
     "MPC-Bridge-$version-x64.zip",
@@ -46,7 +50,7 @@ foreach ($line in $checksums) {
     if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Matches[1]) { throw "Release checksum mismatch: $file" }
 }
 if ($checksums.Count -ne 3) { throw 'Expected checksums for three release assets.' }
-$uploadNames = @($names) + @('index.html', 'style.css', 'deploy-site.sh', 'asset.sha256', 'site-http.conf', 'site-https.conf') + @(Get-ChildItem -LiteralPath $legal -File | ForEach-Object { 'legal/' + $_.Name })
+$uploadNames = @($names) + @('index.html', 'style.css', 'release-version.txt', 'deploy-site.sh', 'asset.sha256', 'site-http.conf', 'site-https.conf') + @(Get-ChildItem -LiteralPath $legal -File | ForEach-Object { 'legal/' + $_.Name })
 $upload = foreach ($name in $uploadNames) {
     $hash = (Get-FileHash -LiteralPath (Join-Path $stage $name) -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $name"
