@@ -3,6 +3,7 @@
 #include "MatroskaSubtitleSource.h"
 #include <array>
 #include <thread>
+#include <functional>
 
 namespace Bridge {
 struct SubtitleFileRequest { std::wstring key, nativeName; std::string codec; };
@@ -11,19 +12,28 @@ struct PreparedFileSubtitle {
     std::shared_ptr<CSimpleTextSubtitle> text;
     CComPtr<ISubStream> picture;
 };
+enum class SubtitlePreparationPhase { Queued, Catalog, Packets, Decoding, Complete };
 class SubtitleFilePreparation final {
-    std::wstring path;
-    std::array<SubtitleFileRequest,2> requests;
-    std::atomic<bool> cancelled{false}, done{false};
-    std::thread worker;
-    void Run(CCritSec* lock) noexcept;
 public:
-    std::atomic<int64_t> scannedTime{0};
-    SubtitleReadStatus status = SubtitleReadStatus::Unsupported;
-    std::array<PreparedFileSubtitle,2> result;
-    SubtitleFilePreparation(std::wstring path, const std::array<SubtitleFileRequest,2>& requests, CCritSec* lock);
+    using Reader = std::function<MatroskaSubtitleReadResult(const std::wstring&, const std::vector<uint64_t>&,
+        const std::atomic<bool>&, uint64_t, std::atomic<int64_t>*)>;
+private:
+    struct State;
+    std::shared_ptr<State> state;
+public:
+    // Valid only after Ready(), except atomic progress. Worker state outlives
+    // this UI handle when cancellation is waiting on storage I/O.
+    std::atomic<int64_t>& scannedTime;
+    SubtitleReadStatus& status;
+    std::array<PreparedFileSubtitle,2>& result;
+    SubtitleFilePreparation(std::wstring path, const std::array<SubtitleFileRequest,2>& requests, Reader reader = ReadMatroskaSubtitles);
     ~SubtitleFilePreparation();
+    SubtitleFilePreparation(const SubtitleFilePreparation&) = delete;
+    SubtitleFilePreparation& operator=(const SubtitleFilePreparation&) = delete;
     bool Matches(const std::wstring& file, const std::array<SubtitleFileRequest,2>& selected) const;
-    bool Ready() const { return done.load(std::memory_order_acquire); }
+    bool Ready() const;
+    SubtitlePreparationPhase Phase() const;
+    // Process shutdown/tests only. UI cancellation never drains the executor.
+    static bool Drain(unsigned milliseconds);
 };
 }

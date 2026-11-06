@@ -133,7 +133,7 @@ def both(port, folder, name):
     assert sum(counts[int(h*.81):]) > 30, ('secondary missing', name)
 
 
-def run(renderer, ass=False, pgs=False):
+def run(renderer, ass=False, pgs=False, player_source=None):
     folder = ROOT/'_bin/bridge/embedded-qa'/f'vr{renderer}-ass{ass}-pgs{pgs}-{time.time_ns()}'
     folder.mkdir(parents=True)
     movie = folder/'two-tracks.mkv'
@@ -141,7 +141,7 @@ def run(renderer, ass=False, pgs=False):
     external = folder/'external.srt'
     external.write_text('1\n00:00:01,000 --> 00:00:09,000\nExternal translation\n', encoding='utf-8-sig')
     player = folder/'embedded-player.exe'
-    shutil.copy2(ROOT/'_bin/mpc-be_x64/mpc-be64.exe', player)
+    shutil.copy2(player_source or ROOT/'_bin/mpc-be_x64/mpc-be64.exe', player)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
@@ -309,6 +309,9 @@ def run(renderer, ass=False, pgs=False):
         dlg = dialog(hwnd)
         click(dlg, 615)
         print(f'PASS renderer {renderer}, ASS={ass}, PGS={pgs}: two embedded tracks, both file mixes, packet updates, seeks/gaps, delays, duplicate rollback, toggle, swap, fullscreen; {folder}', flush=True)
+    except BaseException:
+        print(f'FAIL renderer {renderer}, ASS={ass}, PGS={pgs}: player pid={process.pid}, exit={process.poll()}, evidence={folder}', flush=True)
+        raise
     finally:
         if hwnd:
             user.PostMessageW(hwnd, 0x111, 816, 0)
@@ -322,5 +325,6 @@ def run(renderer, ass=False, pgs=False):
 
 
 if __name__ == '__main__':
+    source = pathlib.Path(sys.argv[sys.argv.index('--player')+1]) if '--player' in sys.argv else None
     for renderer in ([int(sys.argv[1])] if len(sys.argv)>1 and sys.argv[1].isdigit() else [3, 5]):
-        run(renderer, '--ass' in sys.argv, '--pgs' in sys.argv)
+        run(renderer, '--ass' in sys.argv, '--pgs' in sys.argv, source)

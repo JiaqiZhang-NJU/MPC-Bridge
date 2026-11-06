@@ -457,7 +457,7 @@ void CMainFrame::PrepareBridgeSubtitleFile() {
     m_bridgeSubtitlePreparation.reset();
     m_bridgeSubtitlePreparationPublished = false;
     try {
-        m_bridgeSubtitlePreparation = std::make_unique<Bridge::SubtitleFilePreparation>(file.GetString(),selected,&m_csSubLock);
+        m_bridgeSubtitlePreparation = std::make_unique<Bridge::SubtitleFilePreparation>(file.GetString(),selected);
         m_OSD.DisplayMessage(OSD_TOPLEFT,ChineseSubUI() ? L"正在后台读取完整字幕，当前字幕继续显示。" : L"Preparing full subtitle tracks in the background.",3000);
     } catch (...) {
         m_OSD.DisplayMessage(OSD_TOPLEFT,ChineseSubUI() ? L"无法准备完整字幕，继续使用当前字幕。" : L"Cannot prepare full tracks. Keeping current subtitles.",4000);

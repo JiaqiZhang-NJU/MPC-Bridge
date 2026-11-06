@@ -3,6 +3,7 @@
 #include "SubtitleCatalog.h"
 #include "Subtitles/STS.h"
 #include <memory>
+#include <atomic>
 
 namespace Bridge {
 inline bool SupportedSubtitleTextType(Subtitle::SubType type) {
@@ -15,12 +16,13 @@ inline const wchar_t* SubtitleTextFormatName(Subtitle::SubType type) {
     if (type == Subtitle::VTT) return L"VTT";
     return L"Text";
 }
-inline std::shared_ptr<CSimpleTextSubtitle> MakeSubtitleReadingCopy(CSimpleTextSubtitle& stream) {
+inline std::shared_ptr<CSimpleTextSubtitle> MakeSubtitleReadingCopy(CSimpleTextSubtitle& stream, const std::atomic<bool>* cancelled = nullptr) {
     auto copy = std::make_shared<CSimpleTextSubtitle>();
     copy->m_subtitleType = Subtitle::SRT;
     copy->m_dstScreenSize = DEFSCREENSIZE;
     copy->CreateDefaultStyle(DEFAULT_CHARSET);
     for (size_t i = 0; i < stream.GetCount(); ++i) {
+        if (cancelled && cancelled->load()) return nullptr;
         const auto& cue = stream.GetAt(i);
         const auto raw = stream.GetStrW(static_cast<int>(i), true);
         const bool ass = stream.m_subtitleType == Subtitle::ASS || stream.m_subtitleType == Subtitle::SSA;

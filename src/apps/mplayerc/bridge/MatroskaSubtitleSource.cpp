@@ -4,6 +4,14 @@
 #include "DSUtil/text.h"
 
 namespace Bridge {
+namespace {
+// Base order keeps the lock alive through the subtitle provider's destructor.
+struct PictureLock { CCritSec guard; };
+class OwnedPictureSource final : private PictureLock, public CRenderedHdmvSubtitle {
+public:
+    explicit OwnedPictureSource(const CString& name) : CRenderedHdmvSubtitle(&guard,ST_HDMV,name,0,true) {}
+};
+}
 std::shared_ptr<CSimpleTextSubtitle> MakeMatroskaTextSource(const MatroskaSubtitleTrack& track) {
     const std::atomic<bool> cancelled{false};
     return MakeMatroskaTextSource(track,cancelled);
@@ -44,7 +52,10 @@ std::shared_ptr<CSimpleTextSubtitle> MakeMatroskaTextSource(const MatroskaSubtit
             source->Add(cue.str, start, stop, cue.style, cue.actor, cue.effect, cue.marginRect, cue.layer, cue.readorder);
         }
     }
-    source->Sort(); source->CreateSegments();
+    if (cancelled) return nullptr;
+    source->Sort();
+    if (cancelled) return nullptr;
+    source->CreateSegments();
     return source->IsEmpty() ? nullptr : source;
 }
 
@@ -53,12 +64,13 @@ CComPtr<CRenderedHdmvSubtitle> MakeMatroskaPictureSource(const MatroskaSubtitleT
     return MakeMatroskaPictureSource(track,lock,cancelled);
 }
 CComPtr<CRenderedHdmvSubtitle> MakeMatroskaPictureSource(const MatroskaSubtitleTrack& track, CCritSec* lock, const std::atomic<bool>& cancelled) {
-    if (track.codec != "S_HDMV/PGS" || track.packets.empty() || !lock) return nullptr;
+    if (track.codec != "S_HDMV/PGS" || track.packets.empty()) return nullptr;
     // Unlike a live pin, this source is complete and cannot be refilled by a
     // playback seek. Keep earlier objects when rendering later movie times.
     auto name = track.name;
     if (track.forced) name += L" [Forced]";
-    CComPtr<CRenderedHdmvSubtitle> source = new CRenderedHdmvSubtitle(lock, ST_HDMV, name.c_str(), 0, true);
+    CComPtr<CRenderedHdmvSubtitle> source = lock ? new CRenderedHdmvSubtitle(lock, ST_HDMV, name.c_str(), 0, true)
+        : new OwnedPictureSource(name.c_str());
     for (const auto& packet : track.packets) {
         if (cancelled) return nullptr;
         if (packet.bytes.empty() || packet.bytes.size() > LONG_MAX) return nullptr;

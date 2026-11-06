@@ -1,4 +1,4 @@
-param([string[]]$MoviePaths = @())
+param([string[]]$MoviePaths = @(), [ValidateRange(1,3600)][int]$TimeoutSeconds = 60)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $output = Join-Path $repoRoot '_bin/bridge/subtitle-reader'
@@ -34,5 +34,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Subtitle reader test compilation failed. Build
 $fixtures = Join-Path $output 'fixtures'
 & python (Join-Path $repoRoot 'tests/bridge/matroska_subtitle_fixtures.py') $fixtures
 if ($LASTEXITCODE -ne 0) { throw 'Failed to prepare subtitle extraction fixtures.' }
-& $exe $fixtures @MoviePaths
+# A broken cancellation path must fail promptly, including during static
+# executor teardown. Python kills/waits for this test process on timeout.
+& python -c "import subprocess,sys; sys.exit(subprocess.call(sys.argv[2:], timeout=int(sys.argv[1])))" $TimeoutSeconds $exe $fixtures @MoviePaths
 if ($LASTEXITCODE -ne 0) { throw "Subtitle reader tests failed with exit code $LASTEXITCODE." }

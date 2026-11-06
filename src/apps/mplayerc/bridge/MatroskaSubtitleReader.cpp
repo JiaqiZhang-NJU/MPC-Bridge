@@ -10,6 +10,17 @@
 namespace Bridge {
 namespace {
 using namespace MatroskaReader;
+class CancellableFileReader final : public CAsyncFileReader {
+    const std::atomic<bool>& cancelled;
+public:
+    CancellableFileReader(const std::wstring& path, HRESULT& hr, const std::atomic<bool>& flag)
+        : CAsyncFileReader(path.c_str(),hr,FALSE), cancelled(flag) {}
+    STDMETHODIMP SyncRead(LONGLONG position, LONG length, BYTE* buffer) override {
+        if (cancelled) return E_ABORT;
+        const auto hr = CAsyncFileReader::SyncRead(position,length,buffer);
+        return cancelled ? E_ABORT : hr;
+    }
+};
 bool SameFile(const BY_HANDLE_FILE_INFORMATION& a, const BY_HANDLE_FILE_INFORMATION& b) {
     return a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh
         && a.nFileIndexLow == b.nFileIndexLow && a.nFileSizeHigh == b.nFileSizeHigh && a.nFileSizeLow == b.nFileSizeLow
@@ -70,7 +81,7 @@ MatroskaSubtitleReadResult ReadMatroskaSubtitles(const std::wstring& path,
     if (cancelled) return fail(SubtitleReadStatus::Cancelled);
     if (path.empty() || PathIsURLW(path.c_str())) return fail(SubtitleReadStatus::Unsupported);
     HRESULT hr = S_OK;
-    CComPtr<IAsyncReader> reader = new CAsyncFileReader(path.c_str(), hr, FALSE);
+    CComPtr<IAsyncReader> reader = new CancellableFileReader(path, hr, cancelled);
     if (FAILED(hr)) return fail(SubtitleReadStatus::ReadError);
     CComQIPtr<IFileHandle> handle = reader;
     BY_HANDLE_FILE_INFORMATION before{}, after{};
