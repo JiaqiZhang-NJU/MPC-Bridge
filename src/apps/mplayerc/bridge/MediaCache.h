@@ -15,7 +15,7 @@ struct CacheSettings {
 struct CacheStatus {
     std::uint64_t bytes = 0, hits = 0, requests = 0;
     double forwardSeconds = -1;
-    bool active = false, capped = false, failed = false;
+    bool active = false, capped = false, failed = false, diskBypass = false;
 };
 // Owned by an online session, independently of the DirectShow graph.
 // Only registered HTTP resources are exposed through random loopback routes.

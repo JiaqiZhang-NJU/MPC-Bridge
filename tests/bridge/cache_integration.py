@@ -158,12 +158,65 @@ def exercise(server):
             assert not list(folder.rglob('*.block')), 'unvalidated/truncated bytes entered cache'
     with probe(origin + '/redirect', 'redirect') as (_, route, _):
         assert query(route, 'bytes=1048576-1052672')[2] == DATA[1048576:1052673]
-    with probe(origin + '/media', 'write-failure') as (p, route, folder):
-        p.stdin.write('idle\n'); p.stdin.flush(); assert p.stdout.readline().strip()=='IDLE'
-        session=next(folder.glob('session-*'))
-        # A directory at the exact destination injects a file-open failure without touching user data.
-        destination=session/'1-18.block'; destination.mkdir()
-        assert query(route,'bytes=18874368-18875000')[0]==502
+    with probe(origin + '/disk', 'write-failure') as (p, route, folder):
+        p.stdin.write('idle\n')
+        p.stdin.flush()
+        assert p.stdout.readline().strip() == 'IDLE'
+        session = next(folder.glob('session-*'))
+        # Refuse a local write without changing any upstream validation rules.
+        destination = session / '1-18.block'
+        destination.mkdir()
+        spec = 'bytes=18874368-18875000'
+        expected = DATA[18874368:18875001]
+        status, headers, data = query(route, spec)
+        assert status == 206 and data == expected, ('validated bytes lost on disk failure', status)
+        assert headers['Content-Range'] == f'bytes 18874368-18875000/{len(DATA)}'
+        assert destination.is_dir(), 'an unsuccessful open must not delete an unrelated directory'
+        assert query(route, 'bytes=18874800-18874900')[2] == DATA[18874800:18874901]
+        with lock:
+            assert requests.count(('/disk', 'bytes=18874368-19922943')) == 1
+        assert query(route, 'bytes=19922940-19922949')[2] == DATA[19922940:19922950]
+        p.stdin.write('status\n')
+        p.stdin.flush()
+        assert p.stdout.readline().split()[6:] == ['0', '1'], 'disk bypass must not reopen the graph'
+        destination.rmdir()
+        # Explicit clearing drops volatile hits and immediately permits a new disk write.
+        p.stdin.write('clear\nstatus\n')
+        p.stdin.flush()
+        assert p.stdout.readline().split()[6:] == ['0', '0']
+        assert query(route, spec)[2] == expected
+        assert destination.read_bytes() == DATA[18874368:19922944]
+        with lock:
+            assert requests.count(('/disk', 'bytes=18874368-19922943')) == 2
+    with probe(origin + '/recover', 'automatic-retry') as (p, route, folder):
+        p.stdin.write('idle\nclear\nstatus\n')
+        p.stdin.flush()
+        assert p.stdout.readline().strip() == 'IDLE'
+        assert p.stdout.readline().startswith('STATUS ')
+        session = next(folder.glob('session-*'))
+        blocker = session / '1-18.block'
+        blocker.mkdir()
+        assert query(route, 'bytes=18874368-18875000')[2] == DATA[18874368:18875001]
+        p.stdin.write('resume\n')
+        p.stdin.flush()
+        assert p.stdout.readline().strip() == 'RESUMED'
+        blocker.rmdir()
+        # No tight retry loop. Once the disk is available the next prefetch
+        # must succeed without clearing the cache or reopening the player.
+        start = time.monotonic()
+        while True:
+            p.stdin.write('status\n')
+            p.stdin.flush()
+            status = p.stdout.readline().split()
+            assert status[6] == '0'
+            if status[7] == '0':
+                break
+            assert time.monotonic() - start < 12, status
+            time.sleep(.1)
+        assert time.monotonic() - start > 3, 'disk retry loop was not throttled'
+        assert int(status[2]) < 12, status
+        assert query(route, 'bytes=19922944-19924000')[2] == DATA[19922944:19924001]
+        assert (session / '1-19.block').read_bytes() == DATA[19922944:20971520]
     with probe(origin + '/media', 'lost-block') as (p, route, folder):
         p.stdin.write('idle\n')
         p.stdin.flush()
@@ -175,6 +228,10 @@ def exercise(server):
         block.unlink()
         status, _, data = query(route, spec)
         assert status == 206 and data == expected, ('lost block', status)
+        assert block.read_bytes() == DATA[18874368:19922944]
+        # A short local file is not a hit even when the requested slice still fits.
+        block.write_bytes(b'?' * len(expected))
+        assert query(route, spec)[2] == expected
         assert block.read_bytes() == DATA[18874368:19922944]
         block.unlink()
         p.stdin.write('clear\nstatus\n')

@@ -229,7 +229,8 @@ void CMainFrame::UpdateBridgeCache()
     else if (status.active) {
         if (status.forwardSeconds >= 0) text.Format(ChineseUI() ? L"前方已缓存 %.0f 秒" : L"%.0f seconds cached ahead", status.forwardSeconds);
         else text.Format(ChineseUI() ? L"已缓存 %.1f MiB · 时长未知" : L"%.1f MiB cached; duration unknown", status.bytes / 1048576.0);
-        if (status.capped) text += ChineseUI() ? L"（已达容量限制）" : L" (capacity limit)";
+        if (status.diskBypass) text = ChineseUI() ? L"磁盘暂不可写，使用内存缓冲" : L"Disk unavailable; buffering in memory";
+        else if (status.capped) text += ChineseUI() ? L"（已达容量限制）" : L" (capacity limit)";
     } else text = ChineseUI() ? L"此资源暂不支持缓存" : L"Cache unavailable for this resource";
     m_wndInfoBar.SetLine(ChineseUI() ? L"在线缓存" : L"Online cache", text);
     m_wndSeekBar.SetBridgeCache(position, status.forwardSeconds >= 0 ? static_cast<REFERENCE_TIME>(status.forwardSeconds * 1e7) : 0);
