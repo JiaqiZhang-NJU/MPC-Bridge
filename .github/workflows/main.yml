@@ -47,6 +47,12 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Install Pillow for subtitle fixtures
+        run: python -m pip install Pillow
+
+      - name: Verify Pillow import
+        run: python -c "from PIL import Image"
+
       - name: Clean
         run: |
           .\\build.bat Clean All NoWait
