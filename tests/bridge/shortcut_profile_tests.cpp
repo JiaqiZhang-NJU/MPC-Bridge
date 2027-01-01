@@ -110,6 +110,21 @@ int main()
 			reject(holdProfile(invalidHold), "invalid hold configuration rejected atomically");
 		}
 		Check(ParseProfile(holdProfile(validHold), profile, error) && profile.Find(0x27, 0)->hold->rate == 2.5, "custom schema two hold accepted");
+		auto imported = holdProfile(validHold);
+		imported.resize(MaxProfileBytes, ' ');
+		Check(ParseProfile(imported, profile, error), "exact profile byte limit accepted");
+		reject(imported + " ", "one extra byte rejects an otherwise valid profile");
+		reject(Profile(R"({"key":"K","modifiers":["Control","Alt"],"action":"none"},
+			{"key":"K","modifiers":["Alt","Control"],"action":"mute.toggle"})"), "reordered modifiers still collide");
+		const auto routed = RouteKey(profile, 0x27, 0, false, true);
+		Check(routed.consume && routed.binding && gesture.Begin(*routed.binding, 20000),
+			"failed reimports retain the active hold binding");
+		const auto customTap = gesture.Release(20399);
+		Check(customTap && customTap->action == Action::SeekRelative && RelativeTarget(0, 90000000, customTap->value) == 50000000,
+			"the imported tap seeks five seconds just below its custom threshold");
+		Check(gesture.Begin(*routed.binding, 21000) && gesture.Tick(21400)
+			&& gesture.HeldBinding().hold->rate == 2.5 && !gesture.Release(21401),
+			"the imported hold activates at its own threshold without seeking");
 		for (int i = 0; i < 20; ++i) {
 			Check(LoadBuiltin("youtube", profile, error) && profile.bindings.size() == 28, "switching does not accumulate bindings");
 			Check(LoadBuiltin("native", profile, error) && profile.bindings.empty(), "native switch clears overlay");
@@ -130,8 +145,19 @@ int main()
 		Check(NormalizeOnlineUrl("https://youtu.be/abc?t=5", onlineUrl, error), "YouTube short URL");
 		Check(NormalizeOnlineUrl("https://m.youtube.com/shorts/abc", onlineUrl, error), "YouTube mobile shorts URL");
 		Check(NormalizeOnlineUrl("https://www.bilibili.com/bangumi/play/ep123", onlineUrl, error), "Bilibili episode URL");
+		const std::string mixedCase = "HTTPS://M.YOUTUBE.COM/watch?list=PL1&v=aB_c-D9#t=3";
+		Check(NormalizeOnlineUrl(mixedCase, onlineUrl, error) && onlineUrl == mixedCase,
+			"video ID, query and fragment keep their original case");
+		Check(NormalizeOnlineUrl("https://bilibili.com/video/BVAbC/?p=2", onlineUrl, error), "single trailing slash allowed");
+		std::string maxUrl = "https://youtu.be/abc?si=";
+		maxUrl.resize(4096, 'a');
+		Check(NormalizeOnlineUrl(maxUrl, onlineUrl, error) && onlineUrl == maxUrl, "exact online URL limit accepted");
 		const auto previousUrl = onlineUrl;
 		for (const auto badUrl : {"file:///C:/video.mp4", "https://localhost/video/a", "https://youtube.com.evil.test/watch?v=a",
+			"https://youtube.com/watch?V=abc", "https://youtube.com/WATCH?v=abc",
+			"https://youtube.com/watch?v=&v=abc", "https://youtube.com/watch#chapter?v=abc",
+			"https://youtube.com/watch?v=/", "https://youtube.com/shorts/../", "https://youtu.be/abc/other",
+			"https://bilibili.com/video/.", "https://bilibili.com/bangumi/play/ep123/extra",
 			"https://youtube.com@evil.test/watch?v=a", "https://evil.test@youtube.com/watch?v=a", "https://youtube.com:8080/watch?v=a",
 			"https://youtube.com/", "https://youtube.com/@channel", "https://youtube.com/watch?list=a", "https://youtube.com/watch?v=",
 			"https://youtu.be/", "https://youtube.com/shorts/?x=a", "https://bilibili.com/video/", "https://b23.tv/abc",
@@ -151,7 +177,19 @@ int main()
 		Check(headers.ForUrl(L"https://cdn.example/video?token=3").empty(), "headers match the exact signed URL");
 		const auto snapshot = headers.ForUrl(streams[0]);
 		Check(headers.SetReferer({}, L"") && headers.ForUrl(streams[0]).empty() && !snapshot.empty(), "new session clears registry without changing captured header");
-		for (const auto badReferer : {L"https://bilibili.com/\r\nCookie: secret", L"file:///private", L"https://user:pass@bilibili.com/video", L"https:///video"}) {
+		const std::wstring mixedStream = L"HTTP://cdn.example/video?token=AbC";
+		Check(headers.SetReferer({mixedStream}, L"hTTpS://www.bilibili.com/video/BV1?private=token"),
+			"HTTP schemes are case insensitive in referrer origins");
+		Check(headers.ForUrl(mixedStream) == L"Referer: https://www.bilibili.com/\r\n",
+			"mixed-case stream scheme retains the public referrer");
+		Check(headers.ForUrl(L"HTTP://cdn.example/video?token=abc").empty(), "stream tokens remain case sensitive");
+		Check(headers.SetReferer({streams[0], streams[0], L"file:///local"}, L"http://example.org:8080#fragment")
+			&& headers.ForUrl(mixedStream).empty() && headers.RefererForUrl(L"file:///local").empty()
+			&& headers.RefererForUrl(streams[0]) == L"http://example.org:8080/"
+			&& headers.ForUrl(streams[0]) == L"Referer: http://example.org:8080/\r\n",
+			"replacing the session updates both referrer forms and excludes non-media URLs");
+		for (const auto badReferer : {L"https://bilibili.com/\r\nCookie: secret", L"file:///private", L"https://user:pass@bilibili.com/video", L"https:///video", L"htt"}) {
+			Check(headers.SetReferer(streams, L"https://www.bilibili.com/") && !headers.ForUrl(streams[0]).empty(), "previous session has a referrer");
 			Check(!headers.SetReferer(streams, badReferer) && headers.ForUrl(streams[0]).empty(), "invalid referrer cannot inject headers or retain stale state");
 		}
 		Check(!headers.SetReferer(std::vector<std::wstring>(9, streams[0]), L"https://bilibili.com/"), "media header registry bounded");

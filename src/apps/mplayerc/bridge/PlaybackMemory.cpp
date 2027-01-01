@@ -4,6 +4,7 @@
 #endif
 #include <windows.h>
 #include "PlaybackMemory.h"
+#include "OnlineUrl.h"
 #include "ExtLib/rapidjson/include/rapidjson/document.h"
 #include "ExtLib/rapidjson/include/rapidjson/writer.h"
 #include "ExtLib/rapidjson/include/rapidjson/stringbuffer.h"
@@ -11,41 +12,40 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <tuple>
 
 namespace Bridge {
 namespace {
 constexpr DWORD FileLimit = 8 * 1024 * 1024;
+constexpr size_t FieldLimit = 8192;
+constexpr size_t MaxDeletions = 4096;
 constexpr int64_t TimeLimit = 365ll * 24 * 3600 * 1000;
 std::string LowerAscii(std::string value) {
     for (auto& c : value) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     return value;
 }
-std::string Query(const std::string& url, const std::string& name) {
-    const auto start = url.find('?');
-    if (start == std::string::npos) return {};
-    for (size_t pos = start + 1; pos < url.size();) {
-        auto end = url.find_first_of("&#", pos);
-        const auto part = url.substr(pos, end == std::string::npos ? end : end - pos);
-        if (part.compare(0, name.size() + 1, name + "=") == 0) return part.substr(name.size() + 1);
-        if (end == std::string::npos || url[end] == '#') break;
-        pos = end + 1;
-    }
-    return {};
-}
-bool Identifier(const std::string& value) {
-    return !value.empty() && value.size() <= 128 && std::all_of(value.begin(), value.end(), [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
-    });
-}
 struct Database {
     uint64_t cleared = 0;
     std::map<std::string, uint64_t> deleted;
     std::map<std::string, PlaybackMemoryRecord> records;
+
+    bool Blocks(const PlaybackMemoryRecord& r) const {
+        if (r.session <= cleared) {
+            // Compacting deletion markers leaves live records predating the barrier.
+            const auto live = records.find(r.key);
+            if (live == records.end() || live->second.session != r.session) return true;
+        }
+        for (const auto* id : {&r.key, &r.source}) {
+            const auto marker = deleted.find(*id);
+            if (marker != deleted.end() && r.session <= marker->second) return true;
+        }
+        return false;
+    }
 };
 using Value = rapidjson::Value;
 std::string Str(const Value& v, const char* key) {
     auto i = v.FindMember(key);
-    if (i == v.MemberEnd() || !i->value.IsString() || i->value.GetStringLength() > 8192) return {};
+    if (i == v.MemberEnd() || !i->value.IsString() || i->value.GetStringLength() > FieldLimit) return {};
     const std::string value(i->value.GetString(), i->value.GetStringLength());
     return value.find('\0') == std::string::npos ? value : std::string();
 }
@@ -79,6 +79,32 @@ std::string EncodeRecord(const PlaybackMemoryRecord& r) {
     }
     w.EndArray(); w.EndObject();
     return {buffer.GetString(), buffer.GetSize()};
+}
+bool ValidValues(const PlaybackMemoryRecord& r) {
+    return !r.key.empty() && !r.source.empty() && r.session > 0 && r.updated > 0
+        && r.positionMs >= 0 && r.positionMs <= TimeLimit && r.durationMs >= 0 && r.durationMs <= TimeLimit
+        && std::isfinite(r.rate) && r.rate >= .125 && r.rate <= 16
+        && r.qualityHeight >= 0 && r.qualityHeight <= 16384 && r.dual.layout >= 0 && r.dual.layout <= 1
+        && std::abs(int64_t(r.subtitleDelayMs)) <= SubtitleDelayLimit;
+}
+bool ValidField(const std::string& value) {
+    return value.empty() || (value.size() <= FieldLimit && value.find('\0') == std::string::npos
+        && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(), static_cast<int>(value.size()), nullptr, 0));
+}
+bool CanPersist(const PlaybackMemoryRecord& r) {
+    if (!ValidValues(r) || r.session > INT64_MAX || r.updated > INT64_MAX) return false;
+    for (const auto* field : {&r.key, &r.source, &r.audioKey, &r.subtitleKey, &r.subtitlePath, &r.qualityFormat}) {
+        if (!ValidField(*field)) return false;
+    }
+    for (const auto& slot : r.dual.slots) {
+        if (!ValidSubtitleSlot(slot)) return false;
+        for (const auto* text : {&slot.path, &slot.embeddedKey}) {
+            if (text->empty()) continue;
+            const auto bytes = MemoryUtf8(*text);
+            if (bytes.empty() || !ValidField(bytes)) return false;
+        }
+    }
+    return EncodeRecord(r).size() <= 32768;
 }
 bool DecodeRecord(const Value& v, PlaybackMemoryRecord& r) {
     if (!v.IsObject()) return false;
@@ -114,32 +140,30 @@ bool DecodeRecord(const Value& v, PlaybackMemoryRecord& r) {
             if (!ValidSubtitleSlot(slot)) return false;
         }
     } else if (r.dual.enabled) return false;
-    return !r.key.empty() && !r.source.empty() && r.session > 0 && r.updated > 0
-        && r.positionMs >= 0 && r.positionMs <= TimeLimit && r.durationMs >= 0 && r.durationMs <= TimeLimit
-        && std::isfinite(r.rate) && r.rate >= .125 && r.rate <= 16
-        && r.qualityHeight >= 0 && r.qualityHeight <= 16384 && r.dual.layout >= 0 && r.dual.layout <= 1
-        && std::abs(int64_t(r.subtitleDelayMs)) <= SubtitleDelayLimit;
+    return ValidValues(r);
 }
-// 0 missing, 1 valid, -1 corrupt/IO failure, -2 future version (never overwrite).
-int ReadDatabase(const std::wstring& file, Database& db) {
+enum class FileState { Missing, Valid, Corrupt, Unavailable };
+FileState ReadDatabase(const std::wstring& file, Database& db) {
     HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND ? 0 : -1;
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND ? FileState::Missing : FileState::Unavailable;
     LARGE_INTEGER size{}; DWORD read = 0;
-    const bool sized = GetFileSizeEx(h, &size) && size.QuadPart > 0 && size.QuadPart <= FileLimit;
+    const bool sized = GetFileSizeEx(h, &size) && size.QuadPart >= 0 && size.QuadPart <= FileLimit;
     std::string bytes(sized ? static_cast<size_t>(size.QuadPart) : 0, '\0');
     const bool ok = sized && ReadFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) && read == bytes.size();
     CloseHandle(h);
-    if (!ok) return -1;
+    if (!ok) return FileState::Unavailable;
     rapidjson::Document doc; doc.Parse<rapidjson::kParseValidateEncodingFlag>(bytes.data(), bytes.size());
-    if (doc.HasParseError() || !doc.IsObject()) return -1;
-    const auto version = Num(doc, "schemaVersion"); if (version > 1) return -2; if (version != 1) return -1;
+    if (doc.HasParseError() || !doc.IsObject()) return FileState::Corrupt;
+    const auto version = Num(doc, "schemaVersion");
+    if (version > 1) return FileState::Unavailable;
+    if (version != 1) return FileState::Corrupt;
     auto entries = doc.FindMember("records");
-    if (entries == doc.MemberEnd() || !entries->value.IsArray() || entries->value.Size() > 900) return -1;
+    if (entries == doc.MemberEnd() || !entries->value.IsArray() || entries->value.Size() > 900) return FileState::Corrupt;
     db = {}; db.cleared = Num(doc, "cleared");
     auto deleted = doc.FindMember("deleted");
     if (deleted != doc.MemberEnd() && deleted->value.IsObject()) {
         for (auto i = deleted->value.MemberBegin(); i != deleted->value.MemberEnd(); ++i) {
-            if (!i->value.IsUint64() || i->name.GetStringLength() > 8192 || db.deleted.size() >= 4096) return -1;
+            if (!i->value.IsUint64() || i->name.GetStringLength() > FieldLimit || db.deleted.size() >= MaxDeletions) return FileState::Corrupt;
             db.deleted[std::string(i->name.GetString(), i->name.GetStringLength())] = i->value.GetUint64();
         }
     }
@@ -147,7 +171,7 @@ int ReadDatabase(const std::wstring& file, Database& db) {
         PlaybackMemoryRecord r;
         if (DecodeRecord(v, r) && EncodeRecord(r).size() <= 32768) db.records[r.key] = std::move(r);
     }
-    return 1;
+    return FileState::Valid;
 }
 struct DirectoryLock {
     HANDLE handle = INVALID_HANDLE_VALUE;
@@ -162,16 +186,21 @@ struct DirectoryLock {
     }
     ~DirectoryLock() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
 };
-bool Load(const std::wstring& dir, Database& db, bool& future, bool& primaryValid) {
-    const int status = ReadDatabase(dir + L"playback-memory.json", db);
-    primaryValid = status == 1; future = status == -2;
-    if (status == 1) return true;
-    if (future) return false;
-    const int backup = ReadDatabase(dir + L"playback-memory.json.bak", db);
-    future = backup == -2;
-    return backup == 1 || (status == 0 && backup == 0);
+bool Load(const std::wstring& dir, Database& db, bool& primaryValid, bool resetCorrupt = false) {
+    const auto status = ReadDatabase(dir + L"playback-memory.json", db);
+    primaryValid = status == FileState::Valid;
+    if (primaryValid) return true;
+    // An inaccessible or newer primary may contain changes absent from the backup.
+    if (status == FileState::Unavailable) return false;
+    const auto backup = ReadDatabase(dir + L"playback-memory.json.bak", db);
+    if (backup == FileState::Unavailable) return false;
+    return backup == FileState::Valid || resetCorrupt || (status == FileState::Missing && backup == FileState::Missing);
 }
-bool WriteDatabase(const std::wstring& dir, const Database& db, bool primaryValid) {
+bool WriteDatabase(const std::wstring& dir, Database& db, bool primaryValid) {
+    if (db.deleted.size() > MaxDeletions) {
+        for (const auto& item : db.deleted) db.cleared = std::max(db.cleared, item.second);
+        db.deleted.clear();
+    }
     rapidjson::StringBuffer buffer; rapidjson::Writer<rapidjson::StringBuffer> w(buffer);
     w.StartObject(); w.Key("schemaVersion"); w.Int(1); w.Key("cleared"); w.Uint64(db.cleared);
     w.Key("deleted"); w.StartObject();
@@ -191,6 +220,12 @@ bool WriteDatabase(const std::wstring& dir, const Database& db, bool primaryVali
     if (ok) ok = MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
     if (!ok) DeleteFileW(temp.c_str());
     return ok;
+}
+// Deletions (including those merged during migration) must survive recovery.
+bool RefreshBackup(const std::wstring& dir) {
+    const auto file = dir + L"playback-memory.json", backup = file + L".bak";
+    if (!DeleteFileW(backup.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+    return CopyFileW(file.c_str(), backup.c_str(), FALSE) != FALSE;
 }
 }
 
@@ -223,34 +258,43 @@ std::string OnlineMemoryKey(const std::string& url, const std::string& resolvedI
     if (host.compare(0, 4, "www.") == 0) host.erase(0, 4);
     if (host.compare(0, 2, "m.") == 0) host.erase(0, 2);
     const auto path = url.substr(slash, url.find_first_of("?#", slash) - slash);
+    const auto pathId = [&path](size_t offset) {
+        auto value = path.substr(offset);
+        if (!value.empty() && value.back() == '/') value.pop_back();
+        return value;
+    };
     std::string id;
-    if (host == "youtu.be") id = path.substr(1);
+    if (host == "youtu.be") id = pathId(1);
     else if (host == "youtube.com") {
-        if (path == "/watch") id = Query(url, "v");
-        else if (path.compare(0, 8, "/shorts/") == 0) id = path.substr(8);
+        if (path == "/watch") id = OnlineQueryValue(url, "v");
+        else if (path.compare(0, 8, "/shorts/") == 0) id = pathId(8);
     }
-    if ((host == "youtube.com" || host == "youtu.be") && Identifier(id)) return "youtube:" + id;
+    if ((host == "youtube.com" || host == "youtu.be") && IsOnlineIdentifier(id)) return "youtube:" + id;
     if (host != "bilibili.com") return {};
     if (path.compare(0, 7, "/video/") == 0) {
-        id = path.substr(7); if (!id.empty() && id.back() == '/') id.pop_back();
-        if (!Identifier(id)) return {};
-        auto part = Query(url, "p"); if (part.empty()) part = "1";
+        id = pathId(7);
+        if (!IsOnlineIdentifier(id)) return {};
+        auto part = OnlineQueryValue(url, "p"); if (part.empty()) part = "1";
         if (part.size() > 6 || !std::all_of(part.begin(), part.end(), [](char c) { return c >= '0' && c <= '9'; })) return {};
         unsigned p = 0; for (char c : part) p = p * 10 + c - '0'; if (!p) return {};
         // The resolved ID is an extra discriminator. Keep the requested P even
         // when an extractor version reports only the parent video ID.
-        return "bilibili:" + (Identifier(resolvedId) ? resolvedId : id) + ":p" + std::to_string(p);
+        return "bilibili:" + (IsOnlineIdentifier(resolvedId) ? resolvedId : id) + ":p" + std::to_string(p);
     }
     if (path.compare(0, 14, "/bangumi/play/") == 0) {
-        id = path.substr(14); if (!id.empty() && id.back() == '/') id.pop_back();
-        if (Identifier(resolvedId)) return "bilibili:episode:" + resolvedId;
-        if (id.compare(0, 2, "ep") == 0 && Identifier(id)) return "bilibili:episode:" + id;
+        id = pathId(14);
+        if (IsOnlineIdentifier(resolvedId)) return "bilibili:episode:" + resolvedId;
+        if (id.compare(0, 2, "ep") == 0 && IsOnlineIdentifier(id)) return "bilibili:episode:" + id;
     }
     return {};
 }
 std::optional<int64_t> OnlineStartMs(const std::string& url) {
-    auto text = Query(url, "t"); if (text.empty()) text = Query(url, "start");
-    if (text.empty()) { const auto hash = url.find("#t="); if (hash != std::string::npos) text = url.substr(hash + 3); }
+    auto text = OnlineQueryValue(url, "t");
+    if (text.empty()) text = OnlineQueryValue(url, "start");
+    if (text.empty()) {
+        const auto hash = url.find('#');
+        if (hash != std::string::npos && url.compare(hash, 3, "#t=") == 0) text = url.substr(hash + 3);
+    }
     if (text.empty() || text.size() > 20) return {};
     int64_t total = 0, number = 0; bool digits = false;
     for (char c : text) {
@@ -315,8 +359,8 @@ bool PlaybackMemoryStore::Flush(unsigned milliseconds) {
 PlaybackMemoryLookup PlaybackMemoryStore::Read(const std::wstring& dir, const std::string& key, const std::string& source) {
     PlaybackMemoryLookup result;
     if (!Flush()) { result.status = MemoryReadStatus::Unavailable; return result; }
-    DirectoryLock lock(dir); Database db; bool future = false, valid = false;
-    if (lock.handle == INVALID_HANDLE_VALUE || !Load(dir, db, future, valid)) {
+    DirectoryLock lock(dir); Database db; bool valid = false;
+    if (lock.handle == INVALID_HANDLE_VALUE || !Load(dir, db, valid)) {
         error = true; result.status = MemoryReadStatus::Unavailable; return result;
     }
     const auto it = db.records.find(key);
@@ -325,8 +369,14 @@ PlaybackMemoryLookup PlaybackMemoryStore::Read(const std::wstring& dir, const st
     return result;
 }
 void PlaybackMemoryStore::Enqueue(Job job) {
-    { std::lock_guard<std::mutex> lock(mutex);
-        if (!jobs.empty() && !job.erase && !jobs.back().erase && jobs.back().directory == job.directory && jobs.back().record.key == job.record.key) jobs.back() = std::move(job);
+    const auto replaces = [&job](const Job& pending) {
+        return !job.erase && !pending.erase && job.directory == pending.directory
+            && job.record.key == pending.record.key && job.record.session == pending.record.session
+            && job.position == pending.position && job.settings == pending.settings && job.capacity == pending.capacity;
+    };
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!jobs.empty() && replaces(jobs.back())) jobs.back() = std::move(job);
         else if (jobs.size() < 64) jobs.push_back(std::move(job));
         else error = true;
     }
@@ -338,6 +388,7 @@ void PlaybackMemoryStore::Save(const std::wstring& directory, PlaybackMemoryReco
     job.position = position; job.settings = settings; Enqueue(std::move(job));
 }
 void PlaybackMemoryStore::Erase(const std::wstring& directory, const std::string& source) {
+    if (!ValidField(source)) { error = true; return; }
     Job job; job.directory = directory; job.record.source = source; job.erase = true; job.stamp = MemoryTimestamp(); Enqueue(std::move(job));
 }
 void PlaybackMemoryStore::Trim(const std::wstring& directory, unsigned capacity) {
@@ -346,24 +397,29 @@ void PlaybackMemoryStore::Trim(const std::wstring& directory, unsigned capacity)
 bool PlaybackMemoryStore::Relocate(const std::wstring& from, const std::wstring& to) {
     if (from == to) return true;
     if (!Flush()) return false;
-    DirectoryLock first(from), second(to); Database old, next; bool future = false, valid = false, newValid = false;
+    DirectoryLock first(from), second(to); Database old, next; bool valid = false, newValid = false;
     if (first.handle == INVALID_HANDLE_VALUE || second.handle == INVALID_HANDLE_VALUE
-        || !Load(from, old, future, valid) || !Load(to, next, future, newValid)) return false;
-    next.cleared = std::max(next.cleared, old.cleared);
-    for (const auto& item : old.deleted) next.deleted[item.first] = std::max(next.deleted[item.first], item.second);
-    for (const auto& item : old.records) {
-        auto i = next.records.find(item.first);
-        if (i == next.records.end() || item.second.updated > i->second.updated) next.records[item.first] = item.second;
-    }
+        || !Load(from, old, valid) || !Load(to, next, newValid)) return false;
+    // Apply each directory's deletion markers only to the incoming records.
     for (auto i = next.records.begin(); i != next.records.end();) {
-        if (i->second.session <= std::max({next.cleared, next.deleted[i->first], next.deleted[i->second.source]})) i = next.records.erase(i);
+        if (old.Blocks(i->second)) i = next.records.erase(i);
         else ++i;
     }
+    for (const auto& item : old.records) {
+        if (next.Blocks(item.second)) continue;
+        const auto& incoming = item.second;
+        const auto i = next.records.find(item.first);
+        if (i == next.records.end() || std::tie(incoming.session, incoming.updated) > std::tie(i->second.session, i->second.updated)) {
+            next.records[item.first] = incoming;
+        }
+    }
+    next.cleared = std::max(next.cleared, old.cleared);
+    for (const auto& item : old.deleted) next.deleted[item.first] = std::max(next.deleted[item.first], item.second);
     while (next.records.size() > 900) {
         auto i = std::min_element(next.records.begin(), next.records.end(), [](const auto& a, const auto& b) { return a.second.updated < b.second.updated; });
         next.records.erase(i);
     }
-    if (!WriteDatabase(to, next, newValid)) return false;
+    if (!WriteDatabase(to, next, newValid) || !RefreshBackup(to)) return false;
     DeleteFileW((from + L"playback-memory.json").c_str()); DeleteFileW((from + L"playback-memory.json.bak").c_str());
     return true;
 }
@@ -376,9 +432,9 @@ void PlaybackMemoryStore::Run() {
         }
         bool success = false;
         try {
-            DirectoryLock lock(job.directory); Database db; bool future = false, primaryValid = false;
-            const bool loaded = lock.handle != INVALID_HANDLE_VALUE && Load(job.directory, db, future, primaryValid);
-            if (loaded || (lock.handle != INVALID_HANDLE_VALUE && job.erase && job.record.source.empty() && !future)) {
+            DirectoryLock lock(job.directory); Database db; bool primaryValid = false;
+            const bool clearAll = job.erase && job.record.source.empty();
+            if (lock.handle != INVALID_HANDLE_VALUE && Load(job.directory, db, primaryValid, clearAll)) {
                 const auto initialCount = db.records.size();
                 if (job.erase) {
                     if (job.record.source.empty()) { db.records.clear(); db.deleted.clear(); db.cleared = job.stamp; }
@@ -392,16 +448,13 @@ void PlaybackMemoryStore::Run() {
                 } else {
                     auto& r = job.record;
                     const auto old = db.records.find(r.key);
-                    uint64_t deleted = db.cleared;
-                    if (db.deleted.count(r.key)) deleted = std::max(deleted, db.deleted[r.key]);
-                    if (db.deleted.count(r.source)) deleted = std::max(deleted, db.deleted[r.source]);
-                    if (r.session > deleted && (old == db.records.end() || r.session >= old->second.session)) {
+                    if (!db.Blocks(r) && (old == db.records.end() || r.session >= old->second.session)) {
                         auto next = job.settings ? r : old != db.records.end() ? old->second : PlaybackMemoryRecord{};
                         next.key = r.key; next.source = r.source; next.session = r.session; next.updated = r.updated;
                         next.hasSettings = job.settings || (old != db.records.end() && old->second.hasSettings);
                         if (job.position) { next.positionMs = r.positionMs; next.durationMs = r.durationMs; next.completed = r.completed; next.hasPosition = true; }
                         else if (old != db.records.end()) { next.positionMs = old->second.positionMs; next.durationMs = old->second.durationMs; next.completed = old->second.completed; next.hasPosition = old->second.hasPosition; }
-                        if (EncodeRecord(next).size() <= 32768) db.records[r.key] = std::move(next);
+                        if (CanPersist(next)) db.records[r.key] = std::move(next);
                         else throw 0;
                     }
                     while (db.records.size() > job.capacity) {
@@ -410,19 +463,9 @@ void PlaybackMemoryStore::Run() {
                         db.records.erase(oldest);
                     }
                 }
-                if (db.deleted.size() > 4096) {
-                    // A compact global barrier prevents evicted tombstones from resurrecting.
-                    for (const auto& item : db.deleted) db.cleared = std::max(db.cleared, item.second);
-                    db.deleted.clear();
-                }
                 success = !job.erase && job.record.key.empty() && db.records.size() == initialCount
                     ? true : WriteDatabase(job.directory, db, primaryValid);
-                if (success && job.erase) {
-                    // A pre-deletion backup must not resurrect forgotten history.
-                    const auto file = job.directory + L"playback-memory.json", backup = file + L".bak";
-                    if (!DeleteFileW(backup.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) success = false;
-                    if (success) success = CopyFileW(file.c_str(), backup.c_str(), FALSE) != FALSE;
-                }
+                if (success && job.erase) success = RefreshBackup(job.directory);
             }
         } catch (...) { success = false; }
         if (!success) error = true;

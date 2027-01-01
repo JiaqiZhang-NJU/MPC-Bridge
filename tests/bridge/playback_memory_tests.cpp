@@ -36,6 +36,12 @@ int main(int argc, char** argv) {
         Check(MemorySource(L"https://www.bilibili.com/bangumi/play/ss123/?share=test") == MemorySource(L"https://m.bilibili.com/bangumi/play/ss123"), "season history source supports aliases without conflating episode identity");
         Check(OnlineMemoryKey("https://bilibili.com/bangumi/play/ep1") != OnlineMemoryKey("https://bilibili.com/bangumi/play/ep2"), "episodes isolated");
         Check(OnlineMemoryKey("https://youtube.com.evil/watch?v=abc").empty(), "exact host");
+        Check(OnlineMemoryKey("https://youtube.com/watch#fragment?v=abc").empty(), "fragment cannot identify a video");
+        Check(OnlineMemoryKey("https://bilibili.com/video/BVAbC#fragment?p=2") == "bilibili:BVAbC:p1", "fragment cannot change part");
+        Check(!OnlineStartMs("https://youtu.be/abc#fragment?t=90"), "fragment query cannot override saved position");
+        Check(OnlineStartMs("https://youtu.be/abc#t=90") == 90000, "explicit timestamp fragment still supported");
+        Check(OnlineMemoryKey("https://youtu.be/aBc_123/?si=test") == "youtube:aBc_123"
+            && OnlineMemoryKey("https://m.youtube.com/shorts/aBc_123/") == "youtube:aBc_123", "trailing slash on YouTube page");
         Check(OnlineStartMs("https://youtu.be/abc?t=1h2m3s") == 3723000, "compound explicit time");
         Check(OnlineStartMs("https://youtu.be/abc?t=0") == 0, "explicit zero");
         Check(!OnlineStartMs("https://youtu.be/abc?t=-1"), "negative time rejected");
@@ -65,6 +71,20 @@ int main(int argc, char** argv) {
         Check(store.Read(dir, "A").record.positionMs == 2500 && store.Read(dir, "A").record.rate == 1.5, "position only preserves settings and supports rewind");
         a.rate = 2; a.positionMs = 9999; a.updated = MemoryTimestamp(); store.Save(dir, a, 200, false, true); store.Flush();
         Check(store.Read(dir, "A").record.positionMs == 2500 && store.Read(dir, "A").record.rate == 2, "settings only preserves position");
+        // A reader may allow renaming but deny reading. A stale backup cannot
+        // establish that it is safe to replace a primary in that state.
+        auto busy = CreateFileW((folder / "playback-memory.json").c_str(), GENERIC_READ, FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, 0, nullptr);
+        Check(busy != INVALID_HANDLE_VALUE, "unreadable primary fixture");
+        store.Save(dir, Record("while-busy"), 200, true, true);
+        const bool flushed = store.Flush();
+        const bool refused = store.TakeError();
+        const auto unavailable = store.Read(dir, "A").status;
+        CloseHandle(busy);
+        Check(store.Read(dir, "A").record.rate == 2, "transient read failure must not roll back the primary");
+        Check(unavailable == MemoryReadStatus::Unavailable && store.TakeError(), "unreadable primary must not serve stale backup");
+        Check(flushed && refused, "unreadable primary blocks writes");
+        Check(store.Read(dir, "while-busy").status == MemoryReadStatus::Missing, "failed write leaves no new record");
         store.Erase(dir, "A"); store.Flush(); store.Save(dir, a, 200, true, true); store.Flush();
         Check(store.Read(dir, "A").status == MemoryReadStatus::Deleted, "deletion rejects stale writes");
         { std::ofstream file(folder / "playback-memory.json", std::ios::binary); file << "broken after deletion"; }
@@ -116,6 +136,75 @@ int main(int argc, char** argv) {
         Check(store.Flush() && store.TakeError(), "bounded lock failure surfaces without hanging");
         CloseHandle(lock);
         Check(store.Read(moved, "locked").status == MemoryReadStatus::Missing, "lock failure does not create partial record");
+        store.Erase(dir, "child0");
+        Check(store.Relocate(dir, moved) && !store.TakeError(), "merge a deletion into an existing directory");
+        Check(store.Read(moved, "child0").status == MemoryReadStatus::Deleted, "migration honors source deletions");
+        { std::ofstream file(destination / "playback-memory.json", std::ios::binary); file << "{truncated"; }
+        Check(store.Read(moved, "child0").status == MemoryReadStatus::Deleted
+            && store.Read(moved, "child1").record.positionMs == 4567, "migration backup must not resurrect forgotten history");
+        {
+            std::ofstream file(folder / "playback-memory.json", std::ios::binary);
+            file << R"({"schemaVersion":1,"records":[],"deleted":{)";
+            for (int i = 0; i < 4096; ++i) file << (i ? "," : "") << "\"gone" << i << "\":1";
+            file << "}}";
+        }
+        Check(store.Relocate(dir, moved), "merge two histories at deletion limit");
+        Check(store.Read(moved, "child1").record.positionMs == 4567
+            && store.Read(moved, "gone0").status == MemoryReadStatus::Deleted, "merged history remains readable at deletion limit");
+        Check(store.Relocate(moved, dir) && store.Read(dir, "child1").record.positionMs == 4567,
+            "moving compacted history back preserves surviving records");
+        auto survivor = store.Read(dir, "child1").record;
+        survivor.positionMs = 999; survivor.updated = MemoryTimestamp();
+        store.Save(dir, survivor, 200, true, true);
+        Check(store.Read(dir, "child1").record.positionMs == 999, "live session can still save after deletion compaction");
+        survivor.key = survivor.source = "child0";
+        store.Save(dir, survivor, 200, true, true);
+        Check(store.Read(dir, "child0").status == MemoryReadStatus::Deleted, "compaction still blocks stale writes to deleted records");
+        // Hold the worker at a preceding trim until both partial saves are queued.
+        auto pending = Record("queued", 3141);
+        auto settingsOnly = pending;
+        settingsOnly.rate = 2.5; settingsOnly.positionMs = 0; settingsOnly.updated = MemoryTimestamp();
+        lock = CreateFileW((moved + L"playback-memory.lock").c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+            nullptr, OPEN_EXISTING, 0, nullptr);
+        Check(lock != INVALID_HANDLE_VALUE, "queued save barrier");
+        store.Trim(moved, 200);
+        store.Save(dir, pending, 200, true, false);
+        store.Save(dir, settingsOnly, 200, false, true);
+        CloseHandle(lock);
+        Check(store.Flush() && !store.TakeError(), "queued saves drained");
+        const auto queued = store.Read(dir, pending.key);
+        Check(queued.record.hasPosition && queued.record.positionMs == 3141
+            && queued.record.hasSettings && queued.record.rate == 2.5, "queued settings save cannot erase pending position");
+        auto lateClose = Record("shared", 1000);
+        auto owner = Record("shared", 2000);
+        lateClose.updated = MemoryTimestamp();
+        store.Save(dir, owner, 200, true, true);
+        store.Save(moved, lateClose, 200, true, true);
+        Check(store.Relocate(moved, dir) && !store.TakeError(), "merge histories from overlapping sessions");
+        Check(store.Read(dir, owner.key).record.positionMs == 2000, "migration prioritizes session ownership over close time");
+        owner.positionMs = 3000; owner.updated = MemoryTimestamp();
+        store.Save(moved, owner, 200, true, true);
+        Check(store.Relocate(moved, dir) && store.Read(dir, owner.key).record.positionMs == 3000,
+            "within a session migration selects the latest update");
+        const std::string limit(8192, 'x');
+        store.Erase(dir, limit);
+        Check(store.Flush() && !store.TakeError() && store.Read(dir, limit).status == MemoryReadStatus::Deleted,
+            "maximum deletion source round trips");
+        store.Erase(dir, limit + "x");
+        Check(store.Read(dir, owner.key).record.positionMs == 3000,
+            "oversized deletion must not invalidate both copies of the history");
+        Check(store.TakeError(), "oversized deletion is reported");
+        auto invalid = owner;
+        invalid.subtitlePath = limit + "x";
+        invalid.positionMs = 1;
+        store.Save(dir, invalid, 200, true, true);
+        Check(store.Read(dir, owner.key).record.positionMs == 3000 && store.TakeError(),
+            "unreadable fields cannot replace a valid record");
+        invalid = owner;
+        invalid.rate = 20;
+        store.Save(dir, invalid, 200, true, true);
+        Check(store.Read(dir, owner.key).record.positionMs == 3000 && store.TakeError(),
+            "invalid numeric settings cannot discard a record");
         Check(fs::canonical(folder).parent_path() == fs::canonical(fs::path(temp))
             && folder.filename().wstring().find(L"mpc-memory-test-") == 0, "cleanup stays in the owned temporary directory");
         fs::remove_all(folder);
