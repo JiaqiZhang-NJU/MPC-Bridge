@@ -5,7 +5,11 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = re.compile(r"0\.\d+\.\d+(?:-[A-Za-z0-9.]+)?")
+VERSION = re.compile(r"(?<![\d.])(?:0\.\d+\.\d+|\d+\.\d+\.\d+-[A-Za-z0-9.]+)")
+# Restrict rewrites to download links, the site heading and Bridge release bullets.
+PUBLIC_VERSION = re.compile(
+    r"(?:(?<=/v)|(?<=MPC-Bridge-)|(?<=<small>)|(?<=^- ))"
+    r"\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?", re.MULTILINE)
 PUBLIC = ("README.md", "bridge/README.md", "bridge/site/index.html")
 SCRIPTS = ("package-preview.ps1", "package-installer.ps1", "verify-preview.ps1",
            "verify-installer.ps1", "verify-installer-isolated.ps1", "deploy-site.ps1", "deploy-site.sh")
@@ -27,29 +31,32 @@ def load(root):
 def check(root=ROOT, write=False):
     data = load(root)
     errors = []
+    updates = {}
     for name in PUBLIC:
         path = root / name
-        source = path.read_text(encoding="utf-8-sig")
-        expected = VERSION.sub(data["published"]["version"], source)
+        source = path.read_bytes().decode("utf-8")
+        expected = PUBLIC_VERSION.sub(data["published"]["version"], source)
         if source != expected:
             if write:
-                path.write_text(expected, encoding="utf-8")
+                updates[path] = expected
             else:
                 errors.append(name + ": public version drift")
-        if not VERSION.search(source):
+        if not PUBLIC_VERSION.search(source):
             errors.append(name + ": missing public version references")
     template = (root / "bridge/PREVIEW-README.txt").read_text(encoding="utf-8-sig")
     if template.count("{{VERSION}}") != 1 or VERSION.search(template):
         errors.append("PREVIEW-README.txt must use the package version placeholder")
     for name in SCRIPTS:
         source = (root / "tools/bridge" / name).read_text(encoding="utf-8-sig")
-        if VERSION.search(source):
+        if VERSION.search(source.replace(r"\.", ".")):
             errors.append(name + ": hardcoded release version")
         marker = "release-version.txt" if name.endswith(".sh") else "release-config.ps1"
         if marker not in source:
             errors.append(name + ": missing release configuration")
     if errors:
         raise ValueError("\n".join(errors))
+    for path, expected in updates.items():
+        path.write_bytes(expected.encode("utf-8"))
     return data
 
 

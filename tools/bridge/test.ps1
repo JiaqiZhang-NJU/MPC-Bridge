@@ -42,6 +42,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Subtitle translation compilation failed.' }
 & (Join-Path $testOutput 'subtitle-translation-tests.exe')
 if ($LASTEXITCODE -ne 0) { throw 'Subtitle translation protocol tests failed.' }
 
+# The playback store exercises Win32 file locks, recovery and process ownership.
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+    Write-Output 'SKIP: playback memory is exercised by the Windows core job.'
+    return
+}
 & $Compiler -std=c++17 -Wall -Wextra -Werror -Wno-error=class-memaccess -pedantic -I (Join-Path $repoRoot 'src') `
     (Join-Path $repoRoot 'src/apps/mplayerc/bridge/PlaybackMemory.cpp') `
     (Join-Path $repoRoot 'tests/bridge/playback_memory_tests.cpp') `

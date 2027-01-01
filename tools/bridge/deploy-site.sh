@@ -70,7 +70,7 @@ if [[ -e $destination ]]; then
 else
     incoming=$(mktemp -d "$root/downloads/.incoming-XXXXXX")
     while read -r expected name; do
-        [[ $name =~ ^MPC-Bridge-0\.2\.1-preview\.2-(x64-Setup\.exe|x64\.zip|source\.zip|SHA256SUMS\.txt)$ ]]
+        [[ $name =~ ^"MPC-Bridge-$release-"(x64-Setup\.exe|x64\.zip|source\.zip|SHA256SUMS\.txt)$ ]]
         install -m 644 "$stage/$name" "$incoming/$name"
     done < asset.sha256
     (cd "$incoming" && sha256sum --strict -c "$stage/asset.sha256")

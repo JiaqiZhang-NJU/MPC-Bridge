@@ -22,7 +22,7 @@ def run_suite(root, suite, shell, compiler=None):
     changes = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
                              capture_output=True, text=True)
     scripts = {"core": ["test.ps1"],
-               "native": ["test-native-subtitles.ps1", "test-subtitle-reader.ps1"]}[suite]
+               "native": ["test-native-subtitles.ps1", "test-subtitle-reader.ps1", "test-cache.ps1"]}[suite]
     summary = dict(schemaVersion=1, suite=suite, revision=revision.stdout.strip(),
                    sourceDirty=bool(changes.stdout.strip()) if changes.returncode == 0 else None,
                    configuration="Release", platform="x64" if suite == "native" else platform.machine(),

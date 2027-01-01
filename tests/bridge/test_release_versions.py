@@ -35,6 +35,28 @@ class ReleaseVersionTests(unittest.TestCase):
                 versions.check(self.root, write=True)
                 versions.check(self.root)
 
+    def test_public_generation_preserves_other_versions_across_major_bumps(self):
+        page = self.root / "bridge/README.md"
+        extra = b"\r\nWindows SDK 10.0.22621 and tool 0.3.4\r\n"
+        original = b"\xef\xbb\xbf" + page.read_bytes().removeprefix(b"\xef\xbb\xbf") + extra
+        page.write_bytes(original)
+        config = self.root / "bridge/release.json"
+        data = versions.load(self.root)
+        data["published"]["version"] = "1.0.0-preview.1"
+        config.write_text(json.dumps(data), encoding="utf-8")
+        versions.check(self.root, write=True)
+        self.assertEqual(page.read_bytes(), original.replace(self.published.encode(), b"1.0.0-preview.1"))
+        versions.check(self.root)
+
+    def test_invalid_template_prevents_partial_public_update(self):
+        page = self.root / "README.md"
+        stale = page.read_bytes().replace(self.published.encode(), b"0.1.0-preview.1")
+        page.write_bytes(stale)
+        (self.root / "bridge/PREVIEW-README.txt").write_text("invalid")
+        with self.assertRaisesRegex(ValueError, "placeholder"):
+            versions.check(self.root, write=True)
+        self.assertEqual(page.read_bytes(), stale)
+
     def test_candidate_changes_leave_public_links_unchanged(self):
         path = self.root / "bridge/release.json"
         data = json.loads(path.read_text())
@@ -43,6 +65,15 @@ class ReleaseVersionTests(unittest.TestCase):
         before = {name: (self.root / name).read_bytes() for name in versions.PUBLIC}
         versions.check(self.root, write=True)
         self.assertEqual(before, {name: (self.root / name).read_bytes() for name in versions.PUBLIC})
+
+    def test_scripts_reject_literal_prereleases_for_any_major(self):
+        for literal in (r"0\.8\.1-preview\.4", "1.2.3-preview.1"):
+            with self.subTest(literal=literal):
+                script = self.root / "tools/bridge/deploy-site.sh"
+                content = (ROOT / "tools/bridge/deploy-site.sh").read_bytes()
+                script.write_bytes(content + f"\nname=MPC-Bridge-{literal}-x64.zip\n".encode())
+                with self.assertRaisesRegex(ValueError, "deploy-site.sh: hardcoded"):
+                    versions.check(self.root)
 
     def test_package_template_and_script_drift_fail(self):
         template = self.root / "bridge/PREVIEW-README.txt"

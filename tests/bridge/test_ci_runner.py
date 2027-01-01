@@ -39,6 +39,7 @@ class RunnerTests(unittest.TestCase):
     def test_failure_retains_logs_and_runs_other_native_check(self):
         self.script("test-native-subtitles.ps1", "Write-Output 'first failure'; exit 7")
         self.script("test-subtitle-reader.ps1", "Write-Output 'second ran'; exit 0")
+        self.script("test-cache.ps1", "exit 0")
         self.assertEqual(runner.run_suite(self.root, "native", self.shell), 1)
         summary = self.summary("native")
         self.assertEqual(summary["status"], "failed")
@@ -46,6 +47,16 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(summary["checks"][-1]["status"], "skipped")
         for check in summary["checks"][:2]:
             self.assertTrue((self.root / "_bin/bridge/ci/native" / check["log"]).is_file())
+
+    def test_cache_failure_fails_native_suite_after_both_subtitle_checks(self):
+        self.script("test-native-subtitles.ps1", "exit 0")
+        self.script("test-subtitle-reader.ps1", "exit 0")
+        self.script("test-cache.ps1", "Write-Output 'cache failed'; exit 9")
+        self.assertEqual(runner.run_suite(self.root, "native", self.shell), 1)
+        summary = self.summary("native")
+        self.assertEqual([c["exitCode"] for c in summary["checks"][:-1]], [0, 0, 9])
+        log = self.root / "_bin/bridge/ci/native/test-cache.ps1.log"
+        self.assertIn("cache failed", log.read_text(encoding="utf-8"))
 
     def test_success_and_compiler_argument(self):
         self.script("test.ps1", "param([string]$Compiler)\nif ($Compiler -ne \"compiler ' path\") { throw 'argument lost' }; Write-Output '核心通过'; exit 0")

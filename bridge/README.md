@@ -76,9 +76,9 @@ powershell -ExecutionPolicy Bypass -File tools/bridge/test.ps1 -Compiler C:\msys
 python tools/bridge/generate_profiles.py --check
 ```
 
-修改内置 JSON 后运行 `python tools/bridge/generate_profiles.py`，再提交生成的 `BuiltinProfiles.h`。快捷键部分的 148 项独立检查覆盖配置校验、焦点和重复键路由、短按/长按阈值及取消、预设切换、跳转边界、网页链接校验以及媒体 Referer 隔离；此外执行缓存、双字幕、翻译协议、播放记忆和发布工具检查；具体层级见 CI.md，均不能代替播放器 UI 与 GPU 验证。
+修改内置 JSON 后运行 `python tools/bridge/generate_profiles.py`，再提交生成的 `BuiltinProfiles.h`。快捷键独立检查覆盖配置校验、焦点和重复键路由、短按/长按阈值及取消、预设切换、跳转边界、网页链接校验以及媒体 Referer 隔离；此外执行缓存、双字幕、翻译协议、播放记忆和发布工具检查；具体层级见 CI.md，均不能代替播放器 UI 与 GPU 验证。
 
-Windows x64 完整构建使用 VS 2022 Build Tools、v143、ATL/MFC、Windows SDK 10.2.1-preview.2 和上游规定的 MSYS 工具包。初始化全部固定子模块，配置 `environments.bat`，运行 `update_gcc.bat` 后：
+Windows x64 完整构建使用 VS 2022 Build Tools、v143、ATL/MFC、Windows SDK 10.0.22621 和上游规定的 MSYS 工具包。初始化全部固定子模块，配置 `environments.bat`，运行 `update_gcc.bat` 后：
 
 ```powershell
 cmd /c build.bat Build x64 Main Release VS2022 NoWait
