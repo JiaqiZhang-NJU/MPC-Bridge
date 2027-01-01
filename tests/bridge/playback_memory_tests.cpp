@@ -89,6 +89,12 @@ int main(int argc, char** argv) {
         Check(store.Read(dir, "A").status == MemoryReadStatus::Deleted, "deletion rejects stale writes");
         { std::ofstream file(folder / "playback-memory.json", std::ios::binary); file << "broken after deletion"; }
         Check(store.Read(dir, "A").status == MemoryReadStatus::Deleted, "backup cannot resurrect a deleted record");
+        {
+            std::ofstream file(folder / "playback-memory.json", std::ios::binary);
+            file << R"({"schemaVersion":1,"records":[]})" << '\0' << "torn tail";
+        }
+        Check(store.Read(dir, "A").status == MemoryReadStatus::Deleted,
+            "a NUL-truncated primary must not mask the recovery snapshot");
         auto reopened = Record("A", 7000); store.Save(dir, reopened, 200, true, true); store.Flush();
         Check(store.Read(dir, "A").record.positionMs == 7000, "new session can record after deletion");
         store.Erase(dir); store.Flush(); store.Save(dir, reopened, 200, true, true); store.Flush();
