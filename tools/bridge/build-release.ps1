@@ -43,6 +43,10 @@ $batch = Join-Path $run 'build.cmd'
     'exit /b %errorlevel%') | Set-Content -LiteralPath $batch -Encoding ASCII
 & $env:ComSpec /d /c $batch *> (Join-Path $run 'build.log')
 if ($LASTEXITCODE -ne 0) { throw "Release build failed. See $run/build.log" }
+$expectedHash = $source.revision.Substring(0, 12)
+if (!(Select-String -LiteralPath (Join-Path $checkout 'revision.h') -SimpleMatch ('#define REV_HASH "' + $expectedHash + '"') -Quiet)) {
+    throw 'Built player revision does not match the release commit.'
+}
 $after = & python $helper identity --root $repoRoot
 if ($LASTEXITCODE -ne 0 -or $after -ne $sourceJson) { throw 'Source changed during build; no receipt issued.' }
 $output = Join-Path $checkout '_bin/mpc-be_x64'
