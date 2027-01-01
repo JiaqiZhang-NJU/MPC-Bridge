@@ -152,6 +152,7 @@ FileState ReadDatabase(const std::wstring& file, Database& db) {
     const bool ok = sized && ReadFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) && read == bytes.size();
     CloseHandle(h);
     if (!ok) return FileState::Unavailable;
+    if (bytes.find('\0') != std::string::npos) return FileState::Corrupt;
     rapidjson::Document doc; doc.Parse<rapidjson::kParseValidateEncodingFlag>(bytes.data(), bytes.size());
     if (doc.HasParseError() || !doc.IsObject()) return FileState::Corrupt;
     const auto version = Num(doc, "schemaVersion");
@@ -196,7 +197,17 @@ bool Load(const std::wstring& dir, Database& db, bool& primaryValid, bool resetC
     if (backup == FileState::Unavailable) return false;
     return backup == FileState::Valid || resetCorrupt || (status == FileState::Missing && backup == FileState::Missing);
 }
-bool WriteDatabase(const std::wstring& dir, Database& db, bool primaryValid) {
+bool StageSnapshot(const std::wstring& path, const rapidjson::StringBuffer& buffer) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const bool ok = WriteFile(h, buffer.GetString(), static_cast<DWORD>(buffer.GetSize()), &written, nullptr)
+        && written == buffer.GetSize() && FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok) DeleteFileW(path.c_str());
+    return ok;
+}
+bool WriteDatabase(const std::wstring& dir, Database& db, bool primaryValid, bool mirror) {
     if (db.deleted.size() > MaxDeletions) {
         for (const auto& item : db.deleted) db.cleared = std::max(db.cleared, item.second);
         db.deleted.clear();
@@ -210,22 +221,24 @@ bool WriteDatabase(const std::wstring& dir, Database& db, bool primaryValid) {
     w.EndArray(); w.EndObject();
     if (buffer.GetSize() > FileLimit) return false;
     const auto file = dir + L"playback-memory.json", temp = file + L".tmp", backup = file + L".bak";
-    HANDLE h = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    bool ok = WriteFile(h, buffer.GetString(), static_cast<DWORD>(buffer.GetSize()), &written, nullptr)
-        && written == buffer.GetSize() && FlushFileBuffers(h);
-    CloseHandle(h);
-    if (ok && primaryValid) ok = CopyFileW(file.c_str(), backup.c_str(), FALSE) != FALSE;
-    if (ok) ok = MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+    if (!StageSnapshot(temp, buffer)) return false;
+    // A valid primary remains authoritative until the last rename. Publish the
+    // recovery copy first so no committed deletion can fall back to older data.
+    // Ordinary progress updates retain the last known good snapshot instead.
+    constexpr DWORD replace = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+    bool ok = true;
+    if (mirror || primaryValid) {
+        const auto pending = backup + L".tmp";
+        ok = mirror ? StageSnapshot(pending, buffer) : CopyFileW(file.c_str(), pending.c_str(), FALSE) != FALSE;
+        if (ok) ok = MoveFileExW(pending.c_str(), backup.c_str(), replace) != FALSE;
+        if (!ok) DeleteFileW(pending.c_str());
+    }
+    if (ok) ok = MoveFileExW(temp.c_str(), file.c_str(), replace) != FALSE;
     if (!ok) DeleteFileW(temp.c_str());
     return ok;
 }
-// Deletions (including those merged during migration) must survive recovery.
-bool RefreshBackup(const std::wstring& dir) {
-    const auto file = dir + L"playback-memory.json", backup = file + L".bak";
-    if (!DeleteFileW(backup.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) return false;
-    return CopyFileW(file.c_str(), backup.c_str(), FALSE) != FALSE;
+bool RetireFile(const std::wstring& path) {
+    return DeleteFileW(path.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND;
 }
 }
 
@@ -419,9 +432,11 @@ bool PlaybackMemoryStore::Relocate(const std::wstring& from, const std::wstring&
         auto i = std::min_element(next.records.begin(), next.records.end(), [](const auto& a, const auto& b) { return a.second.updated < b.second.updated; });
         next.records.erase(i);
     }
-    if (!WriteDatabase(to, next, newValid) || !RefreshBackup(to)) return false;
-    DeleteFileW((from + L"playback-memory.json").c_str()); DeleteFileW((from + L"playback-memory.json.bak").c_str());
-    return true;
+    if (!WriteDatabase(to, next, newValid, true)) return false;
+    // Retire the authoritative copy last. A sharing violation must leave it
+    // available for an idempotent retry, never just an older backup.
+    const auto primary = from + L"playback-memory.json", backup = primary + L".bak";
+    return valid ? RetireFile(backup) && RetireFile(primary) : RetireFile(primary) && RetireFile(backup);
 }
 void PlaybackMemoryStore::Run() {
     for (;;) {
@@ -435,7 +450,7 @@ void PlaybackMemoryStore::Run() {
             DirectoryLock lock(job.directory); Database db; bool primaryValid = false;
             const bool clearAll = job.erase && job.record.source.empty();
             if (lock.handle != INVALID_HANDLE_VALUE && Load(job.directory, db, primaryValid, clearAll)) {
-                const auto initialCount = db.records.size();
+                bool evicted = false;
                 if (job.erase) {
                     if (job.record.source.empty()) { db.records.clear(); db.deleted.clear(); db.cleared = job.stamp; }
                     else {
@@ -458,14 +473,14 @@ void PlaybackMemoryStore::Run() {
                         else throw 0;
                     }
                     while (db.records.size() > job.capacity) {
+                        evicted = true;
                         auto oldest = std::min_element(db.records.begin(), db.records.end(), [](const auto& a, const auto& b) { return a.second.updated < b.second.updated; });
                         db.deleted[oldest->first] = MemoryTimestamp();
                         db.records.erase(oldest);
                     }
                 }
-                success = !job.erase && job.record.key.empty() && db.records.size() == initialCount
-                    ? true : WriteDatabase(job.directory, db, primaryValid);
-                if (success && job.erase) success = RefreshBackup(job.directory);
+                success = (!job.erase && job.record.key.empty() && !evicted)
+                    || WriteDatabase(job.directory, db, primaryValid, job.erase || evicted);
             }
         } catch (...) { success = false; }
         if (!success) error = true;

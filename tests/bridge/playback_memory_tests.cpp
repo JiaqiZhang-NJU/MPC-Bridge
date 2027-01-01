@@ -205,6 +205,50 @@ int main(int argc, char** argv) {
         store.Save(dir, invalid, 200, true, true);
         Check(store.Read(dir, owner.key).record.positionMs == 3000 && store.TakeError(),
             "invalid numeric settings cannot discard a record");
+        // A smaller history limit is also a deletion. It must survive losing
+        // the primary, just like an explicit "forget" or directory migration.
+        const auto trimFolder = folder / "trim";
+        fs::create_directory(trimFolder);
+        const auto trimDir = trimFolder.wstring() + L"\\";
+        for (int i = 0; i < 11; ++i) store.Save(trimDir, Record(std::to_string(i), i), 20, true, true);
+        store.Trim(trimDir, 10);
+        Check(store.Flush() && !store.TakeError(), "history limit applied");
+        { std::ofstream file(trimFolder / "playback-memory.json"); file << "broken"; }
+        Check(store.Read(trimDir, "0").status == MemoryReadStatus::Deleted &&
+            store.Read(trimDir, "10").record.positionMs == 10, "backup must respect the reduced history limit");
+        store.Save(trimDir, Record("11", 11), 10, true, true);
+        Check(store.Flush() && !store.TakeError(), "eviction after recovery");
+        fs::remove(trimFolder / "playback-memory.json");
+        Check(store.Read(trimDir, "1").status == MemoryReadStatus::Deleted &&
+            store.Read(trimDir, "11").record.positionMs == 11, "automatic eviction survives primary loss");
+        store.Save(trimDir, Record("recent", 42), 20, true, true);
+        Check(store.Flush() && !store.TakeError(), "recovered before migration");
+        const auto backup = trimFolder / "playback-memory.json.bak";
+        auto held = CreateFileW(backup.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        Check(held != INVALID_HANDLE_VALUE, "source backup held against deletion");
+        bool relocated = store.Relocate(trimDir, moved);
+        CloseHandle(held);
+        Check(!relocated && store.Read(trimDir, "recent").record.positionMs == 42,
+            "failed source retirement must not expose a stale backup as the current history");
+        Check(store.Relocate(trimDir, moved) && !fs::exists(backup)
+            && store.Read(moved, "recent").record.positionMs == 42, "migration retry is safe");
+        const auto target = destination / "playback-memory.json";
+        const auto targetBackup = destination / "playback-memory.json.bak";
+        held = CreateFileW(targetBackup.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, 0, nullptr);
+        Check(held != INVALID_HANDLE_VALUE, "destination backup held against replacement");
+        store.Erase(moved, "recent");
+        const bool rejected = store.Flush() && store.TakeError();
+        CloseHandle(held);
+        Check(rejected && store.Read(moved, "recent").record.positionMs == 42,
+            "a blocked recovery file must not leave a half-committed deletion");
+        store.Erase(moved, "recent");
+        Check(store.Flush() && !store.TakeError(), "delete retry");
+        fs::remove(target);
+        Check(store.Read(moved, "recent").status == MemoryReadStatus::Deleted,
+            "committed deletion survives primary loss");
+        Check(!fs::exists(target.wstring() + L".tmp") && !fs::exists(targetBackup.wstring() + L".tmp"),
+            "staging files cleaned up");
         Check(fs::canonical(folder).parent_path() == fs::canonical(fs::path(temp))
             && folder.filename().wstring().find(L"mpc-memory-test-") == 0, "cleanup stays in the owned temporary directory");
         fs::remove_all(folder);
