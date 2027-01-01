@@ -11349,6 +11349,12 @@ void CMainFrame::ToggleFullscreen(bool fToNearest, bool fSwitchScreenResWhenHasT
 	m_bFullScreenChangingMode = false;
 	MoveVideoWindow();
 
+	// A paused swap chain can be recreated without a time or provider change.
+	// Retire stale buffers using the normal bounded subtitle refresh pass.
+	if (m_bridgeSubtitleActive && m_pCAP && GetMediaState() == State_Paused) {
+		m_bridgeSubtitleRefreshFrames = 8;
+	}
+
 	// Reveal only after the final top-level and video-child geometry has been
 	// processed. Wait for the compositor to reach the transition's final
 	// presentation point first; unlike a forced RedrawWindow this does not
@@ -17292,6 +17298,8 @@ void CMainFrame::SeekTo(REFERENCE_TIME rtPos, bool bShowOSD/* = true*/)
 	OnTimer(TIMER_STREAMPOSPOLLER2);
 	if (fs == State_Paused) {
 		if (m_bridgeSubtitleActive && m_pCAP) {
+			// A same-position seek after a frame step still resets the renderer.
+			m_bridgeSubtitleRefreshFrames = 8;
 			m_pCAP->Invalidate();
 			RepaintVideo();
 		}

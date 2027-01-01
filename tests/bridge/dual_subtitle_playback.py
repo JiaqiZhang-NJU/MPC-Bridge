@@ -134,7 +134,8 @@ def run(renderer, ass=False):
         user.PostMessageW(hwnd,0x111,830,0);time.sleep(.6)
         user.PostMessageW(hwnd,0x111,891,0);time.sleep(.3)
         user.PostMessageW(hwnd,0x111,830,0);time.sleep(.6)
-        seek(port,5000);counts,_=picture(port,folder,'after-fullscreen');assert sum(counts)>50
+        seek(port,5000);counts,h=picture(port,folder,'after-fullscreen')
+        assert sum(counts[:int(h*.45)])>30 and sum(counts[int(h*.55):])>30, 'fullscreen lost a subtitle lane'
         if '--stress' in __import__('sys').argv:
             import psutil
             native=psutil.Process(process.pid);before=native.memory_info().rss
