@@ -247,6 +247,7 @@ class CMainFrame : public CFrameWnd, public CDropTarget, public CDPI
 	std::vector<BridgeEmbeddedSubtitle> GetBridgeEmbeddedSubtitles();
 	void DetachBridgeSubtitles();
 	CComPtr<CDualSubtitleProvider> m_bridgeSubtitleProvider;
+	bool m_bridgeSubtitleProviderDirty = false;
 	std::atomic<bool> m_bridgeSubtitleActive{false};
 	Bridge::SubtitleFileReload m_bridgeSubtitleReload;
 	CString m_bridgeSubtitleReloadError;

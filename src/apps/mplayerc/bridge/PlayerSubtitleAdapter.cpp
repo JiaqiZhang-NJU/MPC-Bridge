@@ -364,8 +364,13 @@ bool CMainFrame::ApplyBridgeSubtitles(const Bridge::DualSubtitleState& requested
 }
 
 bool CMainFrame::AttachBridgeSubtitles(ISubStream* selected, bool rebuild) {
-    if (!m_pCAP) return false;
-    if (m_bridgeQualitySwitch.pending || !AfxGetAppSettings().fEnableSubtitles) return false;
+    // Decoder packets and completed MKV reads can replace the sources while
+    // hidden. Keep the transparent provider attached until the next show, but
+    // do not reuse its snapshot after a deferred rebuild.
+    if (!m_pCAP || m_bridgeQualitySwitch.pending || !AfxGetAppSettings().fEnableSubtitles) {
+        m_bridgeSubtitleProviderDirty |= rebuild;
+        return false;
+    }
     if (!m_bridgeSubtitles.enabled) { DetachBridgeSubtitles(); return false; }
     auto primary = dynamic_cast<CRenderedTextSubtitle*>(selected);
     auto primaryPicture = dynamic_cast<CRenderedHdmvSubtitle*>(selected);
@@ -401,11 +406,12 @@ bool CMainFrame::AttachBridgeSubtitles(ISubStream* selected, bool rebuild) {
     for (int i=0;i<2;++i) effective[i] = m_bridgeSubtitleIndependent[i] ? m_bridgeSubtitleIndependent[i] : m_bridgeSubtitleStreams[i];
     bool completePictures = true;
     for (int i=0;i<2;++i) if (dynamic_cast<CRenderedHdmvSubtitle*>(effective[i].p) && !m_bridgeSubtitlePrepared[i]) completePictures = false;
-    if (rebuild || !m_bridgeSubtitleProvider) {
+    if (rebuild || m_bridgeSubtitleProviderDirty || !m_bridgeSubtitleProvider) {
         CComPtr<CDualSubtitleProvider> next = new CDualSubtitleProvider(&m_csSubLock, m_bridgeSubtitles,
             m_bridgeSubtitleSources, effective, AfxGetAppSettings().subdefstyle, completePictures);
         CAutoLock publish(&m_csSubLock);
         m_bridgeSubtitleProvider = next;
+        m_bridgeSubtitleProviderDirty = false;
     }
     for (int i = 0; i < 2; ++i) m_bridgeSubtitleObserved[i] = m_bridgeSubtitlePrepared[i] ? 0 : reinterpret_cast<DWORD_PTR>(m_bridgeSubtitleStreams[i].p);
     m_bridgeSubtitleProvider.p->hidden = false;
@@ -549,6 +555,7 @@ void CMainFrame::CloseBridgeSubtitles() {
     for (auto& observed : m_bridgeSubtitleObserved) observed = 0;
     m_bridgeSubtitleRefreshQueued = false;
     m_bridgeSubtitleActive = false; m_bridgeSubtitleProvider.Release();
+    m_bridgeSubtitleProviderDirty = false;
     for (auto& stream : m_bridgeSubtitleStreams) stream.Release();
     for (int i=0;i<2;++i) { m_bridgeSubtitleIndependent[i].Release(); m_bridgeSubtitlePrepared[i] = false; }
     if (!m_bridgeQualitySwitch.internalClose) {

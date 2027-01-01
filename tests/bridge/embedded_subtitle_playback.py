@@ -133,10 +133,11 @@ def both(port, folder, name):
     assert sum(counts[int(h*.81):]) > 30, ('secondary missing', name)
 
 
-def run(renderer, ass=False, pgs=False, player_source=None):
+def run(renderer, ass=False, pgs=False, player_source=None, live=False):
     folder = ROOT/'_bin/bridge/embedded-qa'/f'vr{renderer}-ass{ass}-pgs{pgs}-{time.time_ns()}'
     folder.mkdir(parents=True)
-    movie = folder/'two-tracks.mkv'
+    # Same Matroska container, without the .mkv full-track worker in live mode.
+    movie = folder/('two-tracks.webm' if live else 'two-tracks.mkv')
     mkv(movie, ass, pgs)
     external = folder/'external.srt'
     external.write_text('1\n00:00:01,000 --> 00:00:09,000\nExternal translation\n', encoding='utf-8-sig')
@@ -237,6 +238,17 @@ def run(renderer, ass=False, pgs=False, player_source=None):
         seek(port, 16000)
         counts, _ = picture(port, folder, 'later-packet')
         assert sum(counts[int(h*.64):int(h*.81)]) > 30, 'new segment packets were not refreshed'
+        if live:
+            # Seek with both lanes hidden. The decoder will publish the earlier
+            # segment while no visible provider can be attached.
+            user.PostMessageW(hwnd, 0x111, 1171, 0)
+            time.sleep(.5)
+            seek(port, 3000)
+            hidden, _ = picture(port, folder, 'seek-while-hidden')
+            assert sum(hidden) < 30, 'new subtitle packets unhid a disabled track'
+            user.PostMessageW(hwnd, 0x111, 1171, 0)
+            both(port, folder, 'shown-after-hidden-seek')
+            print('PASS: hidden seek publishes the current packet pair on show', flush=True)
         seek(port, 3000)
         both(port, folder, 'seek-back')
         if '--stress' in sys.argv:
@@ -327,4 +339,4 @@ def run(renderer, ass=False, pgs=False, player_source=None):
 if __name__ == '__main__':
     source = pathlib.Path(sys.argv[sys.argv.index('--player')+1]) if '--player' in sys.argv else None
     for renderer in ([int(sys.argv[1])] if len(sys.argv)>1 and sys.argv[1].isdigit() else [3, 5]):
-        run(renderer, '--ass' in sys.argv, '--pgs' in sys.argv, source)
+        run(renderer, '--ass' in sys.argv, '--pgs' in sys.argv, source, '--live' in sys.argv)
