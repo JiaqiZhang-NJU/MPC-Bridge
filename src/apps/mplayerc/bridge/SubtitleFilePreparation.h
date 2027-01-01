@@ -30,6 +30,10 @@ public:
     ~SubtitleFilePreparation();
     SubtitleFilePreparation(const SubtitleFilePreparation&) = delete;
     SubtitleFilePreparation& operator=(const SubtitleFilePreparation&) = delete;
+    // Discard a mismatched handle, even for an external-only selection.
+    // Return true only when a new read starts. Style edits reuse the result.
+    static bool Update(std::unique_ptr<SubtitleFilePreparation>& current, const std::wstring& file,
+        const std::array<SubtitleFileRequest,2>& selected);
     bool Matches(const std::wstring& file, const std::array<SubtitleFileRequest,2>& selected) const;
     bool Ready() const;
     SubtitlePreparationPhase Phase() const;

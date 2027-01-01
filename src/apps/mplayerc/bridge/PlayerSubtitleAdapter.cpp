@@ -433,7 +433,6 @@ void CMainFrame::PrepareBridgeSubtitleFile() {
     const CString file = GetCurFileName();
     if (PathIsURLW(file) || file.Right(4).CompareNoCase(L".mkv")) return;
     std::array<Bridge::SubtitleFileRequest,2> selected;
-    bool any = false;
     for (int i=0;i<2;++i) {
         if (m_bridgeSubtitles.slots[i].embeddedTrack < 0 || !m_bridgeSubtitleStreams[i]) continue;
         auto& request = selected[i]; request.key = m_bridgeSubtitles.slots[i].embeddedKey;
@@ -450,14 +449,10 @@ void CMainFrame::PrepareBridgeSubtitleFile() {
             case Subtitle::VTT: request.codec = "S_TEXT/WEBVTT"; break;
             }
         }
-        if (request.codec.empty()) return;
-        any = true;
     }
-    if (!any || (m_bridgeSubtitlePreparation && m_bridgeSubtitlePreparation->Matches(file.GetString(),selected))) return;
-    m_bridgeSubtitlePreparation.reset();
-    m_bridgeSubtitlePreparationPublished = false;
     try {
-        m_bridgeSubtitlePreparation = std::make_unique<Bridge::SubtitleFilePreparation>(file.GetString(),selected);
+        if (!Bridge::SubtitleFilePreparation::Update(m_bridgeSubtitlePreparation,file.GetString(),selected)) return;
+        m_bridgeSubtitlePreparationPublished = false;
         m_OSD.DisplayMessage(OSD_TOPLEFT,ChineseSubUI() ? L"正在后台读取完整字幕，当前字幕继续显示。" : L"Preparing full subtitle tracks in the background.",3000);
     } catch (...) {
         m_OSD.DisplayMessage(OSD_TOPLEFT,ChineseSubUI() ? L"无法准备完整字幕，继续使用当前字幕。" : L"Cannot prepare full tracks. Keeping current subtitles.",4000);
@@ -526,26 +521,22 @@ void CMainFrame::RefreshBridgeSubtitleFiles() {
         return;
     }
     PollBridgeSubtitlePreparation();
-    bool changed = false;
-    static ULONGLONG lastAttempt = 0;
-    static CString lastError;
-    for (int i = 0; i < 2; ++i) {
-        if (m_bridgeSubtitles.slots[i].embeddedTrack >= 0) continue;
+    const auto readToken = [](const std::wstring& path) -> uint64_t {
         WIN32_FILE_ATTRIBUTE_DATA info{};
-        const bool exists = GetFileAttributesExW(m_bridgeSubtitles.slots[i].path.c_str(), GetFileExInfoStandard, &info) != FALSE;
+        if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) return 0;
         ULARGE_INTEGER stamp{}; stamp.LowPart = info.ftLastWriteTime.dwLowDateTime; stamp.HighPart = info.ftLastWriteTime.dwHighDateTime;
-        const uint64_t token = exists ? stamp.QuadPart ^ (uint64_t(info.nFileSizeHigh) << 32) ^ info.nFileSizeLow : 0;
-        if (token != m_bridgeSubtitleFileTokens[i]) { m_bridgeSubtitleFileTokens[i] = token; changed = true; }
-    }
-    if (changed && AfxGetAppSettings().fAutoReloadExtSubtitles && GetTickCount64() - lastAttempt > 2000) {
-        lastAttempt = GetTickCount64();
+        return stamp.QuadPart ^ (uint64_t(info.nFileSizeHigh) << 32) ^ info.nFileSizeLow;
+    };
+    m_bridgeSubtitleReload.Poll(m_bridgeSubtitles, AfxGetAppSettings().fAutoReloadExtSubtitles, GetTickCount64(), readToken, [this] {
         CString error;
         if (!ApplyBridgeSubtitles(m_bridgeSubtitles, error, false)) {
-            if (lastError != error) m_OSD.DisplayMessage(OSD_TOPLEFT, error, 5000);
-            lastError = error;
-            for (int i = 0; i < 2; ++i) if (m_bridgeSubtitles.slots[i].embeddedTrack < 0) { m_bridgeSubtitleFileTokens[i] ^= 1; break; }
-        } else lastError.Empty();
-    }
+            if (m_bridgeSubtitleReloadError != error) m_OSD.DisplayMessage(OSD_TOPLEFT, error, 5000);
+            m_bridgeSubtitleReloadError = error;
+            return false;
+        }
+        m_bridgeSubtitleReloadError.Empty();
+        return true;
+    });
     if (m_bridgeSubtitleProvider && m_bridgeSubtitleProvider.p->overflow.exchange(false)) {
         m_OSD.DisplayMessage(OSD_TOPLEFT, ChineseSubUI() ? L"字幕内容较大，建议切换上下布局或调整字幕大小。" : L"Subtitles need more space. Use top/bottom layout or adjust subtitle size.", 5000);
     }
@@ -562,7 +553,8 @@ void CMainFrame::CloseBridgeSubtitles() {
     for (int i=0;i<2;++i) { m_bridgeSubtitleIndependent[i].Release(); m_bridgeSubtitlePrepared[i] = false; }
     if (!m_bridgeQualitySwitch.internalClose) {
         m_bridgeSubtitles = {}; for (auto& source : m_bridgeSubtitleSources) source.reset();
-        m_bridgeSubtitleFileTokens[0] = m_bridgeSubtitleFileTokens[1] = 0;
+        m_bridgeSubtitleReload = {};
+        m_bridgeSubtitleReloadError.Empty();
     }
 }
 

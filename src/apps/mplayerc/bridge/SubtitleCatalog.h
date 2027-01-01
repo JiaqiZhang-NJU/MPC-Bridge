@@ -23,11 +23,13 @@ inline SubtitleTextFormat SubtitleFileFormat(std::wstring_view path) {
 inline std::wstring SubtitleReadingText(std::wstring_view input, bool assComments = true) {
     std::wstring out;
     bool drawing = false;
+    // Once a closing brace is absent, no later opening brace can start a tag.
+    size_t end = 0;
     for (size_t i = 0; i < input.size();) {
-        if (input[i] == L'{') {
-            const auto end = input.find(L'}', i + 1);
+        if (input[i] == L'{' && end != std::wstring_view::npos) {
+            end = input.find(L'}', i + 1);
             if (end != std::wstring_view::npos) {
-                if (!assComments && input.find(L'\\', i + 1) >= end) {
+                if (!assComments && input.substr(i + 1, end - i - 1).find(L'\\') == std::wstring_view::npos) {
                     if (!drawing) out.append(input.substr(i, end - i + 1));
                     i = end + 1;
                     continue;

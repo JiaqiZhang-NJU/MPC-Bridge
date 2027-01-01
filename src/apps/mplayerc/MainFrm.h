@@ -248,7 +248,8 @@ class CMainFrame : public CFrameWnd, public CDropTarget, public CDPI
 	void DetachBridgeSubtitles();
 	CComPtr<CDualSubtitleProvider> m_bridgeSubtitleProvider;
 	std::atomic<bool> m_bridgeSubtitleActive{false};
-	uint64_t m_bridgeSubtitleFileTokens[2] = {};
+	Bridge::SubtitleFileReload m_bridgeSubtitleReload;
+	CString m_bridgeSubtitleReloadError;
 	bool ApplyBridgeSubtitles(const Bridge::DualSubtitleState& requested, CString& error, bool activate = true);
 	bool AttachBridgeSubtitles(ISubStream* selected, bool rebuild = false);
 	void CloseBridgeSubtitles();

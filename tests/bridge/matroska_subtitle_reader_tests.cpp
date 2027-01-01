@@ -65,6 +65,32 @@ int LifecycleChecks(const std::wstring& folder) {
         if (!WaitReady(current) || current.status!=Bridge::SubtitleReadStatus::Ready || !current.result[1].text) return 60;
         std::cout << "PASS: superseded queued work never reads or publishes into latest request" << std::endl;
     }
+    {
+        const auto file = folder + L"/plain.mkv";
+        std::unique_ptr<Bridge::SubtitleFilePreparation> current;
+        if (!Bridge::SubtitleFilePreparation::Update(current, file, requests) || !current
+            || !WaitReady(*current) || !current->result[1].text) return 61;
+        const auto text = current->result[1].text;
+        if (Bridge::SubtitleFilePreparation::Update(current, file, requests) || !current
+            || !current->Ready() || current->result[1].text != text) return 62;
+
+        // Last embedded lane replaced via the normal subtitle menu between
+        // completion and the UI poll. No MKV cue may replace the external file.
+        auto mixed = requests;
+        mixed[1] = {};
+        if (!Bridge::SubtitleFilePreparation::Update(current, file, mixed) || !current
+            || !WaitReady(*current) || current->status != Bridge::SubtitleReadStatus::Ready
+            || !current->result[0].text || current->result[0].text->GetStrW(0,false) != L"line 2") return 63;
+        if (Bridge::SubtitleFilePreparation::Update(current, file, {})) return 64;
+        if (current) {
+            if (current->Ready() && current->status == Bridge::SubtitleReadStatus::Ready && current->result[0].uid) {
+                std::wcerr << L"Stale MKV cue after external selection: "
+                    << current->result[0].text->GetStrW(0,false).GetString() << std::endl;
+            }
+            return 65;
+        }
+        std::cout << "PASS: external-only selection retires the completed MKV result before publication" << std::endl;
+    }
     // Cancel after catalog/packet reads have succeeded and decoding has begun.
     auto large = [folder](const auto& path,const auto& uids,const auto& flag,auto budget,auto* progress) {
         auto result = Bridge::ReadMatroskaSubtitles(path,uids,flag,budget,progress);

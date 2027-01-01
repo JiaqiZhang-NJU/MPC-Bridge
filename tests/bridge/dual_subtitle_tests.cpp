@@ -6,6 +6,47 @@
 #include <utility>
 int main() {
     using namespace Bridge;
+    {
+        DualSubtitleState pair;
+        pair.slots[0].embeddedTrack = 0;
+        pair.slots[1].path = L"translation.srt";
+        SubtitleFileReload reload;
+        int attempts = 0;
+        uint64_t version = 1;
+        auto read = [&](const std::wstring& path) { assert(path == pair.slots[1].path); return version; };
+        auto apply = [&] { ++attempts; return true; };
+        reload.Poll(pair, true, 3000, read, apply);
+        reload.Poll(pair, true, 6000, read, apply);
+        assert(attempts == 1);
+        ++version;
+        reload.Poll(pair, false, 9000, read, apply);
+        reload.Poll(pair, true, 12000, read, apply);
+        assert(attempts == 1);
+
+        ++version;
+        reload.Poll(pair, true, 13000, read, [&] { ++attempts; return false; });
+        reload.Poll(pair, true, 13500, read, apply);
+        assert(attempts == 2);
+        reload.Poll(pair, true, 15500, read, apply);
+        assert(attempts == 3);
+        ++version;
+        reload.Poll(pair, true, 18000, read, apply);
+        ++version;
+        reload.Poll(pair, true, 18500, read, apply);
+        assert(attempts == 4);
+        reload.Poll(pair, true, 20500, read, apply);
+        assert(attempts == 5);
+        reload.Poll(pair, true, 23000, read, apply);
+        assert(attempts == 5);
+
+        reload = {};
+        reload.Poll(pair, true, 23500, read, [&] {
+            reload.Poll(pair, true, 23500, read, apply);
+            ++attempts;
+            return true;
+        });
+        assert(attempts == 6);
+    }
     int a, b;
     assert(ShiftSubtitleInterval(2000,3000,500,a,b) && a==2500 && b==3500);
     assert(ShiftSubtitleInterval(0,3000,-500,a,b) && a==0 && b==2500);
@@ -61,6 +102,11 @@ int main() {
     assert(SubtitleReadingText(L"Set {a,b}",false)==L"Set {a,b}");
     assert(SubtitleReadingText(L"{\\pos(10,20)}Text",false)==L"Text");
     assert(SubtitleReadingText(L"").empty());
+    assert(SubtitleReadingText(L"{a}{b}{\\i1}C{\\i0}",false)==L"{a}{b}C");
+    assert(SubtitleReadingText(L"broken {{\\nnext\\hline")==L"broken {{\nnext line");
+    assert(SubtitleReadingText(L"{\\p1}m 0 0{{\\N",false).empty());
+    const std::wstring unclosed(32768, L'{');
+    assert(SubtitleReadingText(unclosed, false) == unclosed);
     auto bitmap = FitSubtitleBitmap(400, 100, 640, 54, 100);
     assert(bitmap.width == 216 && bitmap.height == 54);
     bitmap = FitSubtitleBitmap(400, 100, 640, 54, 50);

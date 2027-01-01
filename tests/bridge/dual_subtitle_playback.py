@@ -75,7 +75,7 @@ def run(renderer, ass=False):
             'Dialogue: 0,0:00:04.00,0:00:09.00,Default,,0,0,0,,B2: 第二段译文\\N不同的分段也能对照\n', encoding='utf-16')
     player=folder/'subtitle-player.exe';shutil.copy2(ROOT/'_bin/mpc-be_x64/mpc-be64.exe',player)
     with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
-    player.with_suffix('.ini').write_text(f'[Audio]\nMute=1\n[Video]\nVideoRenderer={renderer}\n[Settings]\nSnapShotSubtitles=1\n[WebServer]\nEnableWebServer=1\nLocalhostOnly=1\nEnablePreview=1\nPort={port}\n',encoding='utf-16')
+    player.with_suffix('.ini').write_text(f'[Audio]\nMute=1\n[Video]\nVideoRenderer={renderer}\n[Settings]\nAutoReloadExtSubtitles=1\nSnapShotSubtitles=1\n[WebServer]\nEnableWebServer=1\nLocalhostOnly=1\nEnablePreview=1\nPort={port}\n',encoding='utf-16')
     process=subprocess.Popen([str(player),str(movie),'/new','/minimized']);hwnd=None
     try:
         wait(port,lambda s:int(s.get('position','0'))>500);hwnd=window(process.pid);assert hwnd
@@ -92,6 +92,24 @@ def run(renderer, ass=False):
         seek(port,3000);counts,h=picture(port,folder,'both-bottom')
         assert sum(counts[int(h*.64):int(h*.81)])>50,('primary missing',h)
         assert sum(counts[int(h*.81):])>30,('secondary missing',h)
+        if not ass:
+            # Save again immediately after observing a reload, inside the two-second throttle.
+            original = secondary.read_bytes()
+            for visible in (False, True):
+                if visible:
+                    secondary.write_bytes(original)
+                else:
+                    secondary.write_text('1\n00:00:16,000 --> 00:00:20,000\nLater\n', encoding='utf-16')
+                deadline = time.monotonic() + 8
+                while True:
+                    counts, h = picture(port, folder, f'reloaded-{visible}')
+                    lower = sum(counts[int(h*.81):])
+                    if (lower > 30 if visible else lower < 20):
+                        break
+                    assert time.monotonic() < deadline, ('secondary reload', visible, lower)
+                    time.sleep(.1)
+                assert sum(counts[int(h*.64):int(h*.81)]) > 50, 'primary lost on reload'
+            print('PASS: consecutive external subtitle saves refresh both paused frames', flush=True)
         seek(port,1500);counts,_=picture(port,folder,'primary-only')
         assert sum(counts[int(h*.81):])<20,'secondary appeared early'
         seek(port,11000);counts,_=picture(port,folder,'gap');assert sum(counts)<30,'old subtitles remain'

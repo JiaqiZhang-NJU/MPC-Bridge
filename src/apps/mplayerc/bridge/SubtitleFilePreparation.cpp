@@ -109,6 +109,21 @@ SubtitleFilePreparation::~SubtitleFilePreparation() {
 bool SubtitleFilePreparation::Ready() const { return state->done.load(std::memory_order_acquire); }
 SubtitlePreparationPhase SubtitleFilePreparation::Phase() const { return state->phase.load(); }
 bool SubtitleFilePreparation::Drain(unsigned milliseconds) { return Executor().Drain(milliseconds); }
+bool SubtitleFilePreparation::Update(std::unique_ptr<SubtitleFilePreparation>& current, const std::wstring& file,
+    const std::array<SubtitleFileRequest,2>& selected) {
+    if (current && current->Matches(file, selected)) return false;
+    // Retire stale results even when no new MKV read is needed.
+    current.reset();
+    bool any = false;
+    for (const auto& request : selected) {
+        if (request.key.empty()) continue;
+        if (request.codec.empty()) return false;
+        any = true;
+    }
+    if (!any) return false;
+    current = std::make_unique<SubtitleFilePreparation>(file,selected);
+    return true;
+}
 bool SubtitleFilePreparation::Matches(const std::wstring& file, const std::array<SubtitleFileRequest,2>& selected) const {
     if (file != state->path) return false;
     for (int i=0;i<2;++i) if (state->requests[i].key != selected[i].key || state->requests[i].codec != selected[i].codec

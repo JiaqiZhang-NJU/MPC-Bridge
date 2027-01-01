@@ -23,6 +23,29 @@ struct DualSubtitleState {
     int layout = 0; // bottom pair, or main bottom / secondary top
     DualSubtitleState() { slots[1].color = 0x0080ffff; }
 };
+struct SubtitleFileReload {
+    uint64_t tokens[2] = {};
+    uint64_t lastAttempt = 0;
+
+    template<class ReadToken, class Apply>
+    void Poll(const DualSubtitleState& state, bool enabled, uint64_t now, ReadToken readToken, Apply apply) {
+        if (enabled && now - lastAttempt <= 2000) return;
+        uint64_t observed[2] = {};
+        bool changed = false;
+        for (int i = 0; i < 2; ++i) {
+            if (state.slots[i].embeddedTrack >= 0) continue;
+            observed[i] = readToken(state.slots[i].path);
+            changed |= observed[i] != tokens[i];
+        }
+        if (changed && enabled) {
+            lastAttempt = now;
+            // A failed parse may just be a partially written file. Keep the
+            // last accepted version so the next eligible poll retries it.
+            if (!apply()) return;
+        }
+        std::copy_n(observed, 2, tokens);
+    }
+};
 inline bool ValidSubtitleSlot(const SubtitleSlot& slot) {
     return slot.embeddedTrack >= -1 && slot.delayMs >= -SubtitleDelayLimit && slot.delayMs <= SubtitleDelayLimit
         && slot.fontSize >= 8 && slot.fontSize <= 48 && slot.bitmapScale >= 25 && slot.bitmapScale <= 200 && slot.color <= 0xffffff;
