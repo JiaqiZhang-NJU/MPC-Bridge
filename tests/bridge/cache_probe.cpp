@@ -18,7 +18,7 @@ int wmain(int argc, wchar_t** argv) {
         if (command.substr(0, 7) == "update ") cache.Update(std::stod(command.substr(7)), 1.0, true);
         if (command == "status") {
             const auto status = cache.Status();
-            std::cout << "STATUS " << status.bytes << ' ' << status.requests << ' ' << status.hits << ' ' << status.forwardSeconds << std::endl;
+            std::cout << "STATUS " << status.bytes << ' ' << status.requests << ' ' << status.hits << ' ' << status.forwardSeconds << ' ' << status.capped << std::endl;
         }
     }
     const auto begin = std::chrono::steady_clock::now();

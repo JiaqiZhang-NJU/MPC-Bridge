@@ -1,9 +1,11 @@
 """Controlled origin tests. Python is test tooling, never a player runtime dependency."""
 import concurrent.futures
+from contextlib import contextmanager, closing
 import http.client
 import pathlib
 import random
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -34,9 +36,12 @@ class Origin(BaseHTTPRequestHandler):
             if self.path in ('/forbidden','/gone'):
                 self.send_error(403 if self.path=='/forbidden' else 410); return
             if self.path=='/redirect':
-                self.send_response(302); self.send_header('Location','/media'); self.send_header('Content-Length','0'); self.end_headers(); return
+                self.send_response(302); self.send_header('Location','/media'); self.send_header('Connection','close'); self.send_header('Content-Length','0'); self.end_headers(); return
             if self.path == '/slow' and first != last:
-                time.sleep(20)
+                self.close_connection = True
+                self.server.slow_started.set()
+                self.server.release_slow.wait(20)
+                return
             self.send_response(200 if self.path == '/ignore' else 206)
             self.send_header('Content-Range', f'bytes {first + (self.path == "/bad")}-{last}/{len(DATA)}')
             self.send_header('Content-Length', str(last - first + 1))
@@ -46,7 +51,7 @@ class Origin(BaseHTTPRequestHandler):
             body = DATA[first:last + 1]
             if self.path == '/short' and first != last: body = body[:len(body)//2]
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
         finally:
             with lock:
@@ -54,37 +59,65 @@ class Origin(BaseHTTPRequestHandler):
 
 def query(route, range=None, method='GET'):
     url = urllib.parse.urlsplit(route)
-    connection = http.client.HTTPConnection(url.hostname, url.port, timeout=12)
-    connection.request(method, url.path, headers={'Range': range} if range else {})
-    response = connection.getresponse()
-    content = response.read()
-    status, headers = response.status, dict(response.getheaders())
-    connection.close()
-    return status, headers, content
+    with closing(http.client.HTTPConnection(url.hostname, url.port, timeout=12)) as connection:
+        connection.request(method, url.path, headers={'Range': range} if range else {})
+        with connection.getresponse() as response:
+            return response.status, dict(response.getheaders()), response.read()
 
 def start(origin, suffix):
-    folder = ROOT / '_bin/bridge/cache-qa' / suffix
-    folder.mkdir(parents=True, exist_ok=True)
+    parent = ROOT / '_bin/bridge/cache-qa'
+    parent.mkdir(parents=True, exist_ok=True)
+    folder = pathlib.Path(tempfile.mkdtemp(prefix=suffix + '-', dir=parent))
     process = subprocess.Popen([str(ROOT / '_bin/bridge/cache-probe.exe'), origin, str(folder), str(16 * 1024 * 1024)],
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     line = process.stdout.readline().rstrip('\r\n')
-    assert line.startswith('ROUTE '), line
+    if not line.startswith('ROUTE '):
+        process.kill()
+        process.communicate()
+        raise AssertionError(line)
     return process, line[6:], folder
 
 def stop(process, folder):
     begin = time.monotonic()
-    process.communicate('quit\n', timeout=3)
+    try:
+        process.communicate('quit\n', timeout=3)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        raise
     assert process.returncode == 0
     assert time.monotonic() - begin < 1.5, 'shutdown latency'
     assert not list(folder.iterdir()), 'session cache was not removed'
+    folder.rmdir()
+
+@contextmanager
+def probe(origin, suffix):
+    process, route, folder = start(origin, suffix)
+    try:
+        yield process, route, folder
+    finally:
+        stop(process, folder)
 
 def main():
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Origin)
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with ThreadingHTTPServer(('127.0.0.1', 0), Origin) as server:
+        server.daemon_threads = False
+        server.slow_started = threading.Event()
+        server.release_slow = threading.Event()
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            exercise(server)
+        finally:
+            server.release_slow.set()
+            server.shutdown()
+            thread.join()
+    assert peak <= 2, peak
+    assert active == 0
+    print('PASS: exact ranges, concurrent dedup, quota, warm hits, upstream validation, disk recovery, cancellation and cleanup')
+
+def exercise(server):
     origin = f'http://127.0.0.1:{server.server_port}'
-    p, route, folder = start(origin + '/media', 'normal')
-    try:
+    with probe(origin + '/media', 'normal') as (p, route, folder):
         assert route.startswith('http://127.0.0.1:')
         status, headers, body = query(route, method='HEAD')
         assert status == 200 and headers['Content-Length'] == str(len(DATA)) and not body
@@ -115,35 +148,58 @@ def main():
         assert before == after, 'warm range fetched origin'
         disk = sum(f.stat().st_size for f in folder.rglob('*.block'))
         assert disk <= 16 * 1024 * 1024
-    finally:
-        stop(p, folder)
     for suffix in ('ignore', 'bad', 'forbidden', 'gone'):
-        p, route, folder = start(origin + '/' + suffix, suffix)
-        assert not route, 'invalid range origin accepted'
-        stop(p, folder)
+        with probe(origin + '/' + suffix, suffix) as (_, route, _):
+            assert not route, 'invalid range origin accepted'
     for suffix in ('changed', 'short'):
-        p, route, folder = start(origin + '/' + suffix, suffix)
-        assert route
-        assert query(route, 'bytes=18000000-18004000')[0] == 502
-        assert not list(folder.rglob('*.block')), 'unvalidated/truncated bytes entered cache'
-        stop(p, folder)
-    p,route,folder=start(origin+'/redirect','redirect')
-    try: assert query(route,'bytes=1048576-1052672')[2]==DATA[1048576:1052673]
-    finally:stop(p,folder)
-    p,route,folder=start(origin+'/media','write-failure')
-    try:
+        with probe(origin + '/' + suffix, suffix) as (_, route, folder):
+            assert route
+            assert query(route, 'bytes=18000000-18004000')[0] == 502
+            assert not list(folder.rglob('*.block')), 'unvalidated/truncated bytes entered cache'
+    with probe(origin + '/redirect', 'redirect') as (_, route, _):
+        assert query(route, 'bytes=1048576-1052672')[2] == DATA[1048576:1052673]
+    with probe(origin + '/media', 'write-failure') as (p, route, folder):
         p.stdin.write('idle\n'); p.stdin.flush(); assert p.stdout.readline().strip()=='IDLE'
         session=next(folder.glob('session-*'))
         # A directory at the exact destination injects a file-open failure without touching user data.
         destination=session/'1-18.block'; destination.mkdir()
         assert query(route,'bytes=18874368-18875000')[0]==502
-    finally:stop(p,folder)
-    p, route, folder = start(origin + '/slow', 'slow')
-    time.sleep(.3)
-    stop(p, folder)
-    server.shutdown()
-    assert peak <= 2, peak
-    print('PASS: exact ranges, suffix/open ranges, invalid routes/ranges, concurrent dedup, quota, warm hits, upstream validation, slow cancellation and cleanup')
+    with probe(origin + '/media', 'lost-block') as (p, route, folder):
+        p.stdin.write('idle\n')
+        p.stdin.flush()
+        assert p.stdout.readline().strip() == 'IDLE'
+        spec = 'bytes=18874368-18875000'
+        expected = DATA[18874368:18875001]
+        assert query(route, spec)[2] == expected
+        block = next(folder.glob('session-*/1-18.block'))
+        block.unlink()
+        status, _, data = query(route, spec)
+        assert status == 206 and data == expected, ('lost block', status)
+        assert block.read_bytes() == DATA[18874368:19922944]
+        block.unlink()
+        p.stdin.write('clear\nstatus\n')
+        p.stdin.flush()
+        assert p.stdout.readline().startswith('STATUS ')
+        assert query(route, spec)[2] == expected
+    # The 16 MiB reservation also pays for owner.lock. Only 15 full chunks fit.
+    with probe(origin + '/quota', 'quota') as (p, route, folder):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            p.stdin.write('status\n')
+            p.stdin.flush()
+            status = p.stdout.readline().split()
+            assert status[0] == 'STATUS'
+            if int(status[2]) > 16 or (int(status[1]) >= 15 * 1048576 and status[5] == '1'):
+                break
+            time.sleep(.01)
+        assert int(status[2]) == 16 and status[5] == '1', status
+        assert len(list(folder.rglob('*.block'))) == 15
+        assert query(route, 'bytes=0-1023')[2] == DATA[:1024]
+        with lock:
+            assert sum(path == '/quota' for path, _ in requests) == 16
+    with probe(origin + '/slow', 'slow') as (_, route, _):
+        assert route and server.slow_started.wait(10), 'upstream read never started'
+        # The server stays blocked until stop() has checked process exit and cleanup.
 
 if __name__ == '__main__':
     main()

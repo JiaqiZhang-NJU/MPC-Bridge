@@ -144,7 +144,8 @@ struct MediaCache::Impl {
     std::condition_variable wake, clientWake, slots;
     std::map<std::wstring, std::shared_ptr<Resource>> resources;
     std::vector<std::shared_ptr<Resource>> selected;
-    std::map<std::pair<std::uint64_t, std::uint64_t>, Block> blocks;
+    using BlockMap = std::map<std::pair<std::uint64_t, std::uint64_t>, Block>;
+    BlockMap blocks;
     std::uint64_t bytes = 0, clock = 0;
     std::uint64_t allocationUnit = 65536;
     std::map<Request*, std::pair<std::shared_ptr<Request>, bool>> active;
@@ -207,6 +208,7 @@ struct MediaCache::Impl {
         }
         if (reserved >= GlobalQuota || GlobalQuota - reserved < 16 * Chunk) return;
         settings.diskBytes = std::min({settings.diskBytes, GlobalQuota / 4, GlobalQuota - reserved});
+        if (allocationUnit > settings.diskBytes / 2) return;
         directory = root / (L"session-" + std::wstring(token.begin(), token.end()));
         ownsDirectory = std::filesystem::create_directory(directory, error); if (error || !ownsDirectory) return;
         auto marker = directory / L"owner.lock";
@@ -348,6 +350,15 @@ struct MediaCache::Impl {
         }
         return true;
     }
+    // Called with storeMutex held. A block removed externally no longer consumes quota.
+    bool RemoveBlock(BlockMap::iterator block) {
+        std::error_code error;
+        std::filesystem::remove(block->second.path, error);
+        if (error) return false;
+        bytes -= block->second.charge;
+        blocks.erase(block);
+        return true;
+    }
     bool ReadBlock(const Resource& resource, std::uint64_t chunk, std::vector<std::uint8_t>& result) {
         std::lock_guard<std::mutex> lock(storeMutex);
         auto found = blocks.find({resource.id, chunk}); if (found == blocks.end()) return false;
@@ -355,22 +366,25 @@ struct MediaCache::Impl {
         std::ifstream file(found->second.path, std::ios::binary);
         result.resize(static_cast<std::size_t>(found->second.size));
         if (!file.read(reinterpret_cast<char*>(result.data()), result.size())) {
-            result.clear(); std::error_code error;
+            file.close();
+            result.clear();
             found->second.complete = false;
-            if (std::filesystem::remove(found->second.path, error) && !error) { bytes -= found->second.charge; blocks.erase(found); }
+            RemoveBlock(found);
             return false;
         }
         found->second.use = ++clock; ++hits; return true;
+    }
+    std::uint64_t Charge(std::uint64_t size) const {
+        return ((size + allocationUnit - 1) / allocationUnit) * allocationUnit;
     }
     bool Put(const Resource& resource, std::uint64_t chunk, const std::vector<std::uint8_t>& data) {
         std::lock_guard<std::mutex> lock(storeMutex);
         const auto key = std::make_pair(resource.id, chunk);
         if (blocks.count(key)) return blocks.at(key).complete;
-        const auto charge = ((data.size() + allocationUnit - 1) / allocationUnit) * allocationUnit;
+        const auto charge = Charge(data.size());
         while (bytes + charge > settings.diskBytes && !blocks.empty()) {
             auto victim = std::min_element(blocks.begin(), blocks.end(), [](const auto& a, const auto& b) { return a.second.use < b.second.use; });
-            std::error_code error; if (!std::filesystem::remove(victim->second.path, error) || error) return false;
-            bytes -= victim->second.charge; blocks.erase(victim);
+            if (!RemoveBlock(victim)) return false;
         }
         auto path = directory / (std::to_wstring(resource.id) + L"-" + std::to_wstring(chunk) + L".block");
         std::ofstream file(path, std::ios::binary | std::ios::trunc);
@@ -380,7 +394,7 @@ struct MediaCache::Impl {
             std::filesystem::remove(path, error);
             if (error) {
                 const auto size = std::filesystem::file_size(path, error);
-                if (!error) { const auto leftover = ((size + allocationUnit - 1) / allocationUnit) * allocationUnit;
+                if (!error) { const auto leftover = Charge(size);
                     blocks.emplace(key, Block{path, size, ++clock, false, leftover}); bytes += leftover; }
             }
             return false;
@@ -566,6 +580,31 @@ struct MediaCache::Impl {
             if (!ready) break;
         } while (!stopping && epoch == readerEpoch);
     }
+    // Prepare shares one deadline across tracks. Background indexing yields to foreground readers.
+    void EnsureIndex(Resource& resource, std::uint64_t version, Clock::time_point deadline = Clock::time_point::max()) {
+        if (resource.indexed || resource.indexing.exchange(true)) return;
+        struct IndexClaim { Resource& resource; ~IndexClaim() { resource.indexing = false; } } claim{resource};
+        const bool background = deadline == Clock::time_point::max();
+        const auto cancelled = [&] { return stopping || version != generation || (background && foreground); };
+        if (resource.indexed || cancelled()) return;
+
+        std::set<std::uint64_t> metadataChunks;
+        auto index = BuildMediaTimeIndex(resource.length, [&](std::uint64_t offset, std::size_t count, std::vector<std::uint8_t>& data) {
+            if (cancelled() || Clock::now() >= deadline) return false;
+            for (auto c = offset / Chunk; c <= (offset + count - 1) / Chunk; ++c) {
+                if (!Covered(resource.id, {c * Chunk, c * Chunk})) metadataChunks.insert(c);
+            }
+            if (metadataChunks.size() > 16) return false;
+            return Read(resource, offset, count, false, data, std::min(deadline, Clock::now() + std::chrono::seconds(8)));
+        });
+        std::lock_guard<std::timed_mutex> lock(resource.mutex);
+        if (cancelled()) return;
+        std::size_t size = 0;
+        for (const auto& track : index) size += track.samples.capacity() * sizeof(TimedBytes);
+        if (indexBytes.fetch_add(size) + size > 24 * Chunk) { indexBytes -= size; index.clear(); }
+        resource.index = std::move(index);
+        resource.indexed = !resource.index.empty() || Clock::now() < deadline;
+    }
     void Preload() {
         while (!stopping) {
             std::vector<std::shared_ptr<Resource>> list; double now, speed;
@@ -578,20 +617,8 @@ struct MediaCache::Impl {
             const auto version = generation.load();
             { std::lock_guard<std::mutex> lock(mutex); capped = false; }
             for (auto& resource : list) {
-                if (!resource->indexed && !resource->indexing.exchange(true)) {
-                    struct IndexClaim { Resource& resource; ~IndexClaim() { resource.indexing = false; } } claim{*resource};
-                    std::set<std::uint64_t> metadataChunks;
-                    auto index = BuildMediaTimeIndex(resource->length, [&](std::uint64_t start, std::size_t count, std::vector<std::uint8_t>& data) {
-                        for (auto c = start / Chunk; c <= (start + count - 1) / Chunk; ++c) {
-                            if (!Covered(resource->id, {c * Chunk, c * Chunk})) metadataChunks.insert(c);
-                        }
-                        if (metadataChunks.size() > 16) return false;
-                        return version == generation && !foreground && Read(*resource, start, count, false, data); });
-                    if (version != generation || foreground) break;
-                    std::size_t size = 0; for (const auto& track : index) size += track.samples.capacity() * sizeof(TimedBytes);
-                    if (indexBytes.fetch_add(size) + size > 24 * Chunk) { indexBytes -= size; index.clear(); }
-                    { std::lock_guard<std::timed_mutex> lock(resource->mutex); resource->index = std::move(index); resource->indexed = true; }
-                }
+                EnsureIndex(*resource, version);
+                if (stopping || version != generation || foreground) break;
                 std::unique_lock<std::timed_mutex> indexLock(resource->mutex);
                 std::set<std::uint64_t> seen;
                 std::vector<std::uint64_t> chunks;
@@ -612,16 +639,21 @@ struct MediaCache::Impl {
                     }
                 }
                 indexLock.unlock();
-                bool limited = chunks.size() * Chunk > settings.diskBytes / std::max<std::size_t>(1, list.size());
-                { std::lock_guard<std::mutex> lock(mutex); capped = capped || limited; }
-                std::size_t fetched = 0;
+                // Reserve owner.lock and charge hits too, or the next pass evicts its own window.
+                auto budget = (settings.diskBytes - allocationUnit) / list.size();
                 for (auto chunk : chunks) {
                     if (stopping || version != generation || foreground) break;
-                    // Avoid continuously downloading and evicting the same oversized window.
-                    if (++fetched * Chunk > settings.diskBytes / std::max<std::size_t>(1, list.size())) break;
+                    const auto size = std::min(Chunk, resource->length - chunk * Chunk);
+                    const auto cost = Charge(size);
+                    if (cost > budget) {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        capped = true;
+                        break;
+                    }
+                    budget -= cost;
                     if (Covered(resource->id, {chunk * Chunk, chunk * Chunk})) continue;
                     std::vector<std::uint8_t> data;
-                    if (!Read(*resource, chunk * Chunk, static_cast<std::size_t>(std::min(Chunk, resource->length - chunk * Chunk)), false, data)) break;
+                    if (!Read(*resource, chunk * Chunk, static_cast<std::size_t>(size), false, data)) break;
                 }
             }
         }
@@ -642,19 +674,8 @@ void MediaCache::Prepare(const std::vector<std::wstring>& routes) {
     for (const auto& route : routes) {
         std::shared_ptr<Impl::Resource> resource;
         { std::lock_guard<std::mutex> lock(impl->mutex); auto found = impl->resources.find(route); if (found != impl->resources.end()) resource = found->second; }
-        if (!resource || resource->indexed || impl->stopping || Clock::now() >= deadline || resource->indexing.exchange(true)) continue;
-        struct IndexClaim { Impl::Resource& resource; ~IndexClaim() { resource.indexing = false; } } claim{*resource};
-        std::set<std::uint64_t> metadataChunks;
-        auto index = BuildMediaTimeIndex(resource->length, [&](std::uint64_t offset, std::size_t count, std::vector<std::uint8_t>& bytes) {
-            for (auto c = offset / Chunk; c <= (offset + count - 1) / Chunk; ++c)
-                if (!impl->Covered(resource->id, {c * Chunk, c * Chunk})) metadataChunks.insert(c);
-            if (metadataChunks.size() > 16) return false;
-            return impl->generation == version && Clock::now() < deadline && impl->Read(*resource, offset, count, false, bytes, deadline); });
-        if (impl->generation != version || impl->stopping) break;
-        std::size_t size = 0; for (const auto& track : index) size += track.samples.capacity() * sizeof(TimedBytes);
-        if (impl->indexBytes.fetch_add(size) + size > 24 * Chunk) { impl->indexBytes -= size; index.clear(); }
-        std::lock_guard<std::timed_mutex> lock(resource->mutex);
-        resource->index = std::move(index); resource->indexed = !resource->index.empty() || Clock::now() < deadline;
+        if (impl->generation != version || impl->stopping || Clock::now() >= deadline) break;
+        if (resource) impl->EnsureIndex(*resource, version, deadline);
     }
 }
 void MediaCache::Update(double position, double rate, bool paused) {
@@ -688,9 +709,7 @@ void MediaCache::Clear() {
     ++impl->generation; impl->Abort(false);
     std::lock_guard<std::mutex> lock(impl->storeMutex);
     for (auto it = impl->blocks.begin(); it != impl->blocks.end();) {
-        std::error_code error;
-        if (std::filesystem::remove(it->second.path, error) && !error) { impl->bytes -= it->second.charge; it = impl->blocks.erase(it); }
-        else ++it;
+        impl->RemoveBlock(it++);
     }
 }
 void MediaCache::Cancel() { impl->Cancel(); }

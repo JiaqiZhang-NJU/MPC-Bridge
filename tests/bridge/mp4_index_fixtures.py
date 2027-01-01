@@ -38,11 +38,20 @@ def main():
     # 3 independent SAP type 1 segments; fixture tests metadata, not encoded frame data.
     refs = b''.join(u32(1024,2000,0x90000000) for _ in range(3))
     sidx = full('sidx',u32(1,1000,0,0)+struct.pack('>HH',0,3)+refs)
-    path = folder / 'indexed-fragments.mp4'; path.write_bytes(header+sidx+box('mdat',bytes(3072)))
+    # The SIDX sizes include the 8-byte mdat header.
+    payload = box('mdat', bytes(3072 - 8))
+    assert len(payload) == 3 * 1024
+    path = folder / 'indexed-fragments.mp4'; path.write_bytes(header+sidx+payload)
     count, tracks = probe(path)
     assert count==1 and int(tracks[0][0])==3 and int(tracks[0][1])==len(header)+len(sidx) and float(tracks[0][2])==6, (count,tracks)
+    # Each reference must account for real payload bytes through the end of the resource.
+    for label, size in [("partial", 1000), ("oversized", 1050)]:
+        segments = b"".join(u32(size, 2000, 0x90000000) for _ in range(3))
+        path = folder / f"{label}-sidx.mp4"
+        path.write_bytes(header + sidx.replace(refs, segments) + payload)
+        assert probe(path)[0] == 0, (label, probe(path))
     bad = bytearray(sidx); bad[-4:]=u32(0) # last segment lacks independent SAP
-    path = folder / 'unsafe-fragments.mp4'; path.write_bytes(header+bad+box('mdat',bytes(3072)))
+    path = folder / 'unsafe-fragments.mp4'; path.write_bytes(header+bad+payload)
     assert probe(path)[0]==0
     path=folder/'empty-sidx.mp4'; path.write_bytes(header+box('sidx',b''))
     assert probe(path)[0]==0

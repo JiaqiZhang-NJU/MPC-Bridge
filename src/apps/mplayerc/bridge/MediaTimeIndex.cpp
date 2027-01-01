@@ -101,7 +101,8 @@ std::vector<MediaTrackIndex> BuildMediaTimeIndex(std::uint64_t length, const Ind
                 if (sidx && sidx->GetTimeScale()) {
                     for (unsigned i = 0; i < sidx->GetSampleTable().ItemCount(); ++i) {
                         const auto& s = sidx->GetSampleTable()[i];
-                        if (!s.m_Size || s.m_Offset > length - position || s.m_Size > length - position - s.m_Offset) {
+                        if (!s.m_Size || s.m_Offset < size || s.m_Offset > length - position
+                            || s.m_Size > length - position - s.m_Offset) {
                             track.samples.clear(); break;
                         }
                         const double scale = sidx->GetTimeScale();
@@ -127,7 +128,8 @@ std::vector<MediaTrackIndex> BuildMediaTimeIndex(std::uint64_t length, const Ind
         auto movie = file.GetMovie();
         if (movie && movie->HasFragments()) {
             // Only a complete sidx snapshot is supported. Never claim seconds from partial moofs.
-            if (fragments.size() == 1) tracks = std::move(fragments);
+            if (fragments.size() == 1 && fragments.front().samples.back().bytes.last == length - 1)
+                tracks = std::move(fragments);
         } else if (movie) {
             std::size_t totalSamples = 0;
             for (auto item = movie->GetTracks().FirstItem(); item; item = item->GetNext()) {
