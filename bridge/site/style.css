@@ -1,22 +1,42 @@
 * { box-sizing: border-box; }
-html { color-scheme: light; }
-body { margin: 0; color: #24262b; background: #fff; font: 16px/1.8 "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+html {
+  color-scheme: light;
+  --paper: #fff; --ink: #24262b; --muted: #5d626d; --link: #3857c4; --line: #e8e9ec;
+  --button: #25272c; --on-button: #fff; --hover: #41444b; --pressed: #14161a;
+}
+@media (prefers-color-scheme: dark) {
+  html {
+    color-scheme: dark;
+    --paper: #17191c; --ink: #e7e9ee; --muted: #b0b6c2; --link: #a8baff; --line: #34373e;
+    --button: #e1e5ee; --on-button: #191c22; --hover: #cdd1db; --pressed: #fff;
+  }
+}
+body { margin: 0; color: var(--ink); background: var(--paper); font: 16px/1.8 Consolas, "Cascadia Mono", "Sarasa Mono SC", "Noto Sans Mono CJK SC", "Source Han Mono SC", ui-monospace, "SFMono-Regular", Menlo, Monaco, "Liberation Mono", "DejaVu Sans Mono", "Microsoft YaHei", "PingFang SC", monospace; }
 main { width: min(720px, calc(100% - 48px)); margin: 64px auto 32px; }
 h1 { margin: 0 0 14px; font-size: 30px; font-weight: 600; letter-spacing: -.7px; }
 h2 { margin: 0 0 10px; font-size: 18px; font-weight: 600; }
-small { margin-left: 10px; color: #737780; font-size: 12px; font-weight: 400; }
+small { margin-left: 10px; color: var(--muted); font-size: 12px; font-weight: 400; }
 p { margin: 10px 0; }
 section { margin-top: 28px; }
 ul { margin: 0; padding-left: 24px; }
 li + li { margin-top: 4px; }
-a { color: #4663d5; text-decoration: none; text-underline-offset: 3px; }
+a { color: var(--link); text-decoration: none; text-underline-offset: 3px; }
 a:hover { text-decoration: underline; }
-:focus-visible { outline: 2px solid #7188df; outline-offset: 4px; }
-.download { display: inline-block; padding: 7px 16px; border-radius: 5px; color: #fff; background: #25272c; font-size: 14px; }
-.download:hover { background: #41444b; text-decoration: none; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 4px; }
+.download { display: inline-block; padding: 7px 16px; border-radius: 5px; color: var(--on-button); background: var(--button); font-size: 14px; }
+.download:hover { background: var(--hover); text-decoration: none; }
+.download:focus-visible { background: var(--hover); }
+.download:active { background: var(--pressed); }
+summary:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
+@media (prefers-reduced-motion: no-preference) {
+  .download { transition: background-color 120ms, transform 120ms ease-out; }
+  .download:active { transform: translateY(1px); transition-duration: 50ms; }
+  details[open] > :not(summary) { animation: reveal 140ms ease-out; }
+  @keyframes reveal { from { opacity: .95; transform: translateY(-2px); } }
+}
 .links { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 14px; }
 .resources { margin-top: 30px; }
-footer { margin-top: 30px; padding-top: 16px; border-top: 1px solid #e8e9ec; color: #737780; font-size: 12px; }
+footer { margin-top: 30px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 footer > p a { color: inherit; }
 summary { cursor: pointer; width: fit-content; }
 details p { margin: 8px 0; }

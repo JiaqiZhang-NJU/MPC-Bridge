@@ -28,3 +28,9 @@ powershell.exe -ExecutionPolicy Bypass -File tools/bridge/verify-installer.ps1
 静默安装可用 `Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`，测试可加 `/DIR="完整路径" /LOG="完整日志路径"`。安装验证脚本在仓库内创建新目录，检查所有发布文件、快捷方式、卸载登记、原生播放器菜单与退出、重复安装保留配置、卸载保留配置及移除入口。若检测到同身份的已安装版本或同名快捷方式，拒绝测试，防止覆盖现有安装。
 
 公开版本与下一候选版本在 `bridge/release.json` 中分别维护。打包和验证脚本默认使用候选版本；部署脚本使用公开版本。自定义 `-Version` 的安装包还须明确提供 `-FileVersion`。包内 README 根据实际打包版本生成。修改公开版本后运行 `python tools/bridge/release_versions.py --write`，再运行不带参数的检查；历史开发记录不参与替换。
+
+### 更新已有下载站
+
+发布与复核 GitHub 资产后，运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/bridge/deploy-site.ps1 -PrepareOnly -UpdateOnly` 验证站点文件。去掉 `-PrepareOnly` 后会上传并核对四个版本文件，备份并原子替换 MPC 下载页。若现网样式表、许可文本或已有同名版本与待发内容不符，更新会中止。该模式保留个人主页、Nginx 和证书配置，校验失败时会恢复下载页。
+
+公开版本和候选版本不同时，构建公开包需为打包、验证和安装器脚本显式传入相同的 `-Version`。
